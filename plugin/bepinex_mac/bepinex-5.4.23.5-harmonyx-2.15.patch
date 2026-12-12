@@ -1,0 +1,431 @@
+diff --git a/BepInEx.Preloader/BepInEx.Preloader.csproj b/BepInEx.Preloader/BepInEx.Preloader.csproj
+index f054cf3..2e70e6c 100644
+--- a/BepInEx.Preloader/BepInEx.Preloader.csproj
++++ b/BepInEx.Preloader/BepInEx.Preloader.csproj
+@@ -15,10 +15,10 @@
+     </ItemGroup>
+ 
+     <ItemGroup>
+-        <PackageReference Include="HarmonyX" Version="2.9.0"/>
++        <PackageReference Include="HarmonyX" Version="2.15.0"/>
+         <PackageReference Include="Mono.Cecil" Version="0.10.4"/>
+-        <PackageReference Include="MonoMod.RuntimeDetour" Version="22.1.29.1"/>
+-        <PackageReference Include="MonoMod.Utils" Version="22.1.29.1"/>
++        <PackageReference Include="MonoMod.RuntimeDetour" Version="25.3.0"/>
++        <PackageReference Include="MonoMod.Utils" Version="25.0.8"/>
+     </ItemGroup>
+ 
+     <Target Name="DeletePdbFromPublish" AfterTargets="Publish">
+diff --git a/BepInEx.Preloader/Entrypoint.cs b/BepInEx.Preloader/Entrypoint.cs
+index b9438cb..6bc88a1 100644
+--- a/BepInEx.Preloader/Entrypoint.cs
++++ b/BepInEx.Preloader/Entrypoint.cs
+@@ -45,8 +45,6 @@ namespace BepInEx.Preloader
+ 
+ 		public static void PreloaderPreMain()
+ 		{
+-			PlatformUtils.SetPlatform();
+-
+ 			string bepinPath = Utility.ParentDirectory(Path.GetFullPath(EnvVars.DOORSTOP_INVOKE_DLL_PATH), 2);
+ 
+ 			Paths.SetExecutablePath(EnvVars.DOORSTOP_PROCESS_PATH, bepinPath, EnvVars.DOORSTOP_MANAGED_FOLDER_DIR, EnvVars.DOORSTOP_DLL_SEARCH_DIRS);
+@@ -92,8 +90,8 @@ namespace BepInEx.Preloader
+ 				return foundAssembly;
+ 			
+ 			if (Utility.TryResolveDllAssembly(assemblyName, Paths.BepInExAssemblyDirectory, out foundAssembly)
+-				|| Utility.TryResolveDllAssembly(assemblyName, Paths.PatcherPluginPath, out foundAssembly)
+-				|| Utility.TryResolveDllAssembly(assemblyName, Paths.PluginPath, out foundAssembly))
++				|| (Directory.Exists(Paths.PatcherPluginPath) && Utility.TryResolveDllAssembly(assemblyName, Paths.PatcherPluginPath, out foundAssembly))
++				|| (Directory.Exists(Paths.PluginPath) && Utility.TryResolveDllAssembly(assemblyName, Paths.PluginPath, out foundAssembly)))
+ 				return foundAssembly;
+ 
+ 			return null;
+diff --git a/BepInEx.Preloader/Platform.cs b/BepInEx.Preloader/Platform.cs
+deleted file mode 100644
+index 3c73362..0000000
+--- a/BepInEx.Preloader/Platform.cs
++++ /dev/null
+@@ -1,151 +0,0 @@
+-﻿using System;
+-using System.IO;
+-using System.Reflection;
+-using System.Runtime.InteropServices;
+-using MonoMod.Utils;
+-
+-namespace BepInEx.Preloader
+-{
+-	internal static class PlatformUtils
+-	{
+-		[StructLayout(LayoutKind.Sequential, Pack = 1)]
+-		public struct utsname_osx
+-		{
+-			private const int osx_utslen = 256;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = osx_utslen)]
+-			public string sysname;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = osx_utslen)]
+-			public string nodename;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = osx_utslen)]
+-			public string release;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = osx_utslen)]
+-			public string version;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = osx_utslen)]
+-			public string machine;
+-		}
+-
+-		[StructLayout(LayoutKind.Sequential, Pack = 1)]
+-		public struct utsname_linux
+-		{
+-			private const int linux_utslen = 65;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = linux_utslen)]
+-			public string sysname;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = linux_utslen)]
+-			public string nodename;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = linux_utslen)]
+-			public string release;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = linux_utslen)]
+-			public string version;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = linux_utslen)]
+-			public string machine;
+-
+-			[MarshalAs(UnmanagedType.ByValTStr, SizeConst = linux_utslen)]
+-			public string domainname;
+-		}
+-
+-		[DllImport("libc.so.6", EntryPoint = "uname", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+-		private static extern IntPtr uname_linux(ref utsname_linux utsname);
+-
+-		[DllImport("/usr/lib/libSystem.dylib", EntryPoint = "uname", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+-		private static extern IntPtr uname_osx(ref utsname_osx utsname);
+-
+-		/// <summary>
+-		/// Recreation of MonoMod's PlatformHelper.DeterminePlatform method, but with libc calls instead of creating processes.
+-		/// </summary>
+-		public static void SetPlatform()
+-		{
+-			var current = Platform.Unknown;
+-
+-			// For old Mono, get from a private property to accurately get the platform.
+-			// static extern PlatformID Platform
+-			PropertyInfo p_Platform = typeof(Environment).GetProperty("Platform", BindingFlags.NonPublic | BindingFlags.Static);
+-			string platID;
+-			if (p_Platform != null)
+-			{
+-				platID = p_Platform.GetValue(null, new object[0]).ToString();
+-			}
+-			else
+-			{
+-				// For .NET and newer Mono, use the usual value.
+-				platID = Environment.OSVersion.Platform.ToString();
+-			}
+-			platID = platID.ToLowerInvariant();
+-
+-			if (platID.Contains("win"))
+-			{
+-				current = Platform.Windows;
+-			}
+-			else if (platID.Contains("mac") || platID.Contains("osx"))
+-			{
+-				current = Platform.MacOS;
+-			}
+-			else if (platID.Contains("lin") || platID.Contains("unix"))
+-			{
+-				current = Platform.Linux;
+-			}
+-
+-			if (Is(current, Platform.Linux) && Directory.Exists("/data") && File.Exists("/system/build.prop"))
+-			{
+-				current = Platform.Android;
+-			}
+-			else if (Is(current, Platform.Unix) && Directory.Exists("/System/Library/AccessibilityBundles"))
+-			{
+-				current = Platform.iOS;
+-			}
+-
+-			// Is64BitOperatingSystem has been added in .NET Framework 4.0
+-			MethodInfo m_get_Is64BitOperatingSystem = typeof(Environment).GetProperty("Is64BitOperatingSystem")?.GetGetMethod();
+-			if (m_get_Is64BitOperatingSystem != null)
+-				current |= (((bool)m_get_Is64BitOperatingSystem.Invoke(null, new object[0])) ? Platform.Bits64 : 0);
+-			else
+-				current |= (IntPtr.Size >= 8 ? Platform.Bits64 : 0);
+-
+-			if ((Is(current, Platform.MacOS) || Is(current, Platform.Linux)) && Type.GetType("Mono.Runtime") != null)
+-			{
+-				string arch;
+-				IntPtr result;
+-
+-				if (Is(current, Platform.MacOS))
+-				{
+-					utsname_osx utsname_osx = new utsname_osx();
+-					result = uname_osx(ref utsname_osx);
+-					arch = utsname_osx.machine;
+-				}
+-				else
+-				{
+-					// Linux
+-					utsname_linux utsname_linux = new utsname_linux();
+-					result = uname_linux(ref utsname_linux);
+-					arch = utsname_linux.machine;
+-				}
+-
+-				if (result == IntPtr.Zero && (arch.StartsWith("aarch") || arch.StartsWith("arm")))
+-					current |= Platform.ARM;
+-			}
+-			else
+-			{
+-				// Detect ARM based on PE info or uname.
+-				typeof(object).Module.GetPEKind(out PortableExecutableKinds peKind, out ImageFileMachine machine);
+-				if (machine == (ImageFileMachine)0x01C4 /* ARM, .NET Framework 4.5 */)
+-					current |= Platform.ARM;
+-			}
+-
+-			PlatformHelper.Current = current;
+-		}
+-
+-		private static bool Is(Platform current, Platform expected)
+-		{
+-			return (current & expected) == expected;
+-		}
+-	}
+-}
+\ No newline at end of file
+diff --git a/BepInEx.Preloader/Preloader.cs b/BepInEx.Preloader/Preloader.cs
+index 3218a6f..bbded59 100644
+--- a/BepInEx.Preloader/Preloader.cs
++++ b/BepInEx.Preloader/Preloader.cs
+@@ -71,7 +71,7 @@ namespace BepInEx.Preloader
+ 				Logger.LogInfo($"Running under Unity v{GetUnityVersion()}");
+ 				Logger.LogInfo($"CLR runtime version: {Environment.Version}");
+ 				Logger.LogInfo($"Supports SRE: {Utility.CLRSupportsDynamicAssemblies}");
+-				Logger.LogInfo($"System platform: {PlatformHelper.Current}");
++				Logger.LogInfo($"System platform: {PlatformDetection.OS} {PlatformDetection.Architecture}");
+ 
+ 				if (runtimePatchException != null)
+ 					Logger.LogWarning($"Failed to apply runtime patches for Mono. See more info in the output log. Error message: {runtimePatchException.Message}");
+@@ -243,7 +243,7 @@ namespace BepInEx.Preloader
+ 
+ 		public static string GetUnityVersion()
+ 		{
+-			if (PlatformHelper.Is(Platform.Windows))
++			if (PlatformDetection.OS.Is(OSKind.Windows))
+ 				return FileVersionInfo.GetVersionInfo(Paths.ExecutablePath).FileVersion;
+ 
+ 			return $"Unknown ({(IsPostUnity2017 ? "post" : "pre")}-2017)";
+diff --git a/BepInEx.Preloader/RuntimeFixes/XTermFix.cs b/BepInEx.Preloader/RuntimeFixes/XTermFix.cs
+index 7db6ef5..9e0ab85 100644
+--- a/BepInEx.Preloader/RuntimeFixes/XTermFix.cs
++++ b/BepInEx.Preloader/RuntimeFixes/XTermFix.cs
+@@ -3,8 +3,6 @@ using System.Collections.Generic;
+ using System.Linq;
+ using System.Reflection.Emit;
+ using HarmonyLib;
+-using MonoMod.RuntimeDetour;
+-using MonoMod.RuntimeDetour.Platforms;
+ using MonoMod.Utils;
+ 
+ namespace BepInEx.Preloader.RuntimeFixes
+@@ -13,7 +11,7 @@ namespace BepInEx.Preloader.RuntimeFixes
+ 	{
+ 		public static void Apply()
+ 		{
+-			if (PlatformHelper.Is(Platform.Windows))
++			if (PlatformDetection.OS.Is(OSKind.Windows))
+ 				return;
+ 
+ 			if (typeof(Console).Assembly.GetType("System.ConsoleDriver") == null)
+@@ -28,13 +26,6 @@ namespace BepInEx.Preloader.RuntimeFixes
+ 				return;
+ 			}
+ 			
+-			// Apparently on older Unity versions (4.x), using Process.Start can run Console..cctor
+-			// And since MonoMod's PlatformHelper (used by DetourHelper.Native) runs Process.Start to determine ARM/x86 platform,
+-			// this causes a crash owing to TermInfoReader running before it can be patched and fixed
+-			// Because Doorstop does not support ARM at the moment, we can get away with just forcing x86 detour platform.
+-			// TODO: Figure out a way to detect ARM on Unix without running Process.Start
+-			DetourHelper.Native = new DetourNativeX86Platform();
+-			
+ 			var harmony = new HarmonyLib.Harmony("com.bepinex.xtermfix");
+ 
+ 			harmony.Patch(AccessTools.Method("System.TermInfoReader:ReadHeader"),
+@@ -48,8 +39,6 @@ namespace BepInEx.Preloader.RuntimeFixes
+ 
+ 			harmony.Patch(AccessTools.Method("System.TermInfoReader:GetStringBytes", new []{ AccessTools.TypeByName("System.TermInfoStrings") }),
+ 				transpiler: new HarmonyMethod(typeof(XTermFix), nameof(GetTermInfoStringsTranspiler)));
+-
+-			DetourHelper.Native = null;
+ 		}
+ 
+ 		public static int intOffset;
+diff --git a/BepInEx/BepInEx.csproj b/BepInEx/BepInEx.csproj
+index 3451f39..4a0a4e6 100644
+--- a/BepInEx/BepInEx.csproj
++++ b/BepInEx/BepInEx.csproj
+@@ -18,19 +18,13 @@
+       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+       <Targets>Build;DocumentationProjectOutputGroup</Targets>
+     </ProjectReference>
+-    <ProjectReference Include="..\submodules\BepInEx.Harmony\HarmonyX2Interop\HarmonyX2Interop.csproj">
+-      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+-      <OutputItemType>Content</OutputItemType>
+-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+-      <Targets>Build</Targets>
+-    </ProjectReference>
+   </ItemGroup>
+ 
+   <ItemGroup>
+-    <PackageReference Include="HarmonyX" Version="2.9.0"/>
++    <PackageReference Include="HarmonyX" Version="2.15.0"/>
+     <PackageReference Include="Mono.Cecil" Version="0.10.4"/>
+-    <PackageReference Include="MonoMod.RuntimeDetour" Version="22.1.29.1"/>
+-    <PackageReference Include="MonoMod.Utils" Version="22.1.29.1"/>
++    <PackageReference Include="MonoMod.RuntimeDetour" Version="25.3.0"/>
++    <PackageReference Include="MonoMod.Utils" Version="25.0.8"/>
+     <PackageReference Include="UnityEngine" Version="5.6.1" IncludeAssets="compile"/>
+   </ItemGroup>
+ 
+diff --git a/BepInEx/Bootstrap/Chainloader.cs b/BepInEx/Bootstrap/Chainloader.cs
+index 159e856..ddbe112 100644
+--- a/BepInEx/Bootstrap/Chainloader.cs
++++ b/BepInEx/Bootstrap/Chainloader.cs
+@@ -145,7 +145,7 @@ namespace BepInEx.Bootstrap
+ 					consoleLogListener.WriteUnityLogs = false;
+ 			}
+ 
+-			if (PlatformHelper.Is(Platform.Unix))
++			if (PlatformDetection.OS.Is(OSKind.Posix))
+ 			{
+ 				Logger.LogInfo($"Detected Unity version: v{UnityVersion}");
+ 			}
+diff --git a/BepInEx/Console/ConsoleManager.cs b/BepInEx/Console/ConsoleManager.cs
+index 337d6d0..47fd5a0 100644
+--- a/BepInEx/Console/ConsoleManager.cs
++++ b/BepInEx/Console/ConsoleManager.cs
+@@ -54,9 +54,9 @@ namespace BepInEx
+ 
+ 		public static void Initialize(bool alreadyActive)
+ 		{
+-			if (PlatformHelper.Is(Platform.Unix))
++			if (PlatformDetection.OS.Is(OSKind.Posix))
+ 				Driver = new LinuxConsoleDriver();
+-			else if (PlatformHelper.Is(Platform.Windows))
++			else if (PlatformDetection.OS.Is(OSKind.Windows))
+ 				Driver = new WindowsConsoleDriver();
+ 
+ 			Driver.Initialize(alreadyActive);
+diff --git a/BepInEx/Console/Unix/UnixStreamHelper.cs b/BepInEx/Console/Unix/UnixStreamHelper.cs
+index c82e5bb..eae604a 100644
+--- a/BepInEx/Console/Unix/UnixStreamHelper.cs
++++ b/BepInEx/Console/Unix/UnixStreamHelper.cs
+@@ -1,55 +1,49 @@
+ ﻿using System;
+-using System.Collections.Generic;
+ using System.IO;
+ using MonoMod.Utils;
++using System.Runtime.InteropServices;
+ 
+ namespace BepInEx.Unix
+ {
+ 	internal static class UnixStreamHelper
+ 	{
++		private static IntPtr libcHandle;
++
+ 		public delegate int dupDelegate(int fd);
+-		[DynDllImport("libc")]
+ 		public static dupDelegate dup;
+ 
+ 		public delegate IntPtr fdopenDelegate(int fd, string mode);
+-		[DynDllImport("libc")]
+ 		public static fdopenDelegate fdopen;
+ 
+ 		public delegate IntPtr freadDelegate(IntPtr ptr, IntPtr size, IntPtr nmemb, IntPtr stream);
+-		[DynDllImport("libc")]
+ 		public static freadDelegate fread;
+ 
+ 		public delegate int fwriteDelegate(IntPtr ptr, IntPtr size, IntPtr nmemb, IntPtr stream);
+-		[DynDllImport("libc")]
+ 		public static fwriteDelegate fwrite;
+ 
+ 		public delegate int fcloseDelegate(IntPtr stream);
+-		[DynDllImport("libc")]
+ 		public static fcloseDelegate fclose;
+ 
+ 		public delegate int fflushDelegate(IntPtr stream);
+-		[DynDllImport("libc")]
+ 		public static fflushDelegate fflush;
+ 
+ 		public delegate int isattyDelegate(int fd);
+-		[DynDllImport("libc")]
+ 		public static isattyDelegate isatty;
+ 
+ 		static UnixStreamHelper()
+ 		{
+-			var libcMapping = new Dictionary<string, List<DynDllMapping>>
+-			{
+-				["libc"] = new List<DynDllMapping>
+-				{
+-					"libc.so.6", // Ubuntu glibc
+-					"libc", // Linux glibc
+-					"/usr/lib/libSystem.dylib", // OSX POSIX
+-				}
+-			};
+-
+-			typeof(UnixStreamHelper).ResolveDynDllImports(libcMapping);
++			libcHandle = DynDll.OpenLibrary(PlatformDetection.OS.Is(OSKind.OSX) ? "/usr/lib/libSystem.dylib" : "libc");
++			dup = AsDelegate<dupDelegate>(libcHandle.GetExport("dup"));
++			fdopen = AsDelegate<fdopenDelegate>(libcHandle.GetExport("fdopen"));
++			fread = AsDelegate<freadDelegate>(libcHandle.GetExport("fread"));
++			fwrite = AsDelegate<fwriteDelegate>(libcHandle.GetExport("fwrite"));
++			fclose = AsDelegate<fcloseDelegate>(libcHandle.GetExport("fclose"));
++			fflush = AsDelegate<fflushDelegate>(libcHandle.GetExport("fflush"));
++			isatty = AsDelegate<isattyDelegate>(libcHandle.GetExport("isatty"));
+ 		}
+ 
++		private static T AsDelegate<T>(IntPtr s) where T : class => Marshal.GetDelegateForFunctionPointer(s, typeof(T)) as T;
++
+ 		public static Stream CreateDuplicateStream(int fileDescriptor)
+ 		{
+ 			int newFd = dup(fileDescriptor);
+diff --git a/BepInEx/Console/Windows/ConsoleWindow.cs b/BepInEx/Console/Windows/ConsoleWindow.cs
+index f325844..5741eb0 100644
+--- a/BepInEx/Console/Windows/ConsoleWindow.cs
++++ b/BepInEx/Console/Windows/ConsoleWindow.cs
+@@ -118,11 +118,13 @@ namespace UnityInjector.ConsoleUtil
+ 
+ 			// Some games may ship user32.dll with some methods missing. As such, we load the DLL explicitly from system folder
+ 			var user32Dll = LoadLibraryEx("user32.dll", IntPtr.Zero, LOAD_LIBRARY_SEARCH_SYSTEM32);
+-			setForeground = GetProcAddress(user32Dll, "SetForegroundWindow").AsDelegate<SetForegroundWindowDelegate>();
+-			getForeground = GetProcAddress(user32Dll,"GetForegroundWindow").AsDelegate<GetForegroundWindowDelegate>();
+-			getSystemMenu = GetProcAddress(user32Dll,"GetSystemMenu").AsDelegate<GetSystemMenuDelegate>();
+-			deleteMenu = GetProcAddress(user32Dll,"DeleteMenu").AsDelegate<DeleteMenuDelegate>();
++			setForeground = AsDelegate<SetForegroundWindowDelegate>(GetProcAddress(user32Dll, "SetForegroundWindow"));
++			getForeground = AsDelegate<GetForegroundWindowDelegate>(GetProcAddress(user32Dll, "GetForegroundWindow"));
++			getSystemMenu = AsDelegate<GetSystemMenuDelegate>(GetProcAddress(user32Dll, "GetSystemMenu"));
++			deleteMenu = AsDelegate<DeleteMenuDelegate>(GetProcAddress(user32Dll, "DeleteMenu"));
+ 		}
++
++		private static T AsDelegate<T>(IntPtr s) where T : class => Marshal.GetDelegateForFunctionPointer(s, typeof(T)) as T;
+ 		
+ 		[DllImport("kernel32.dll", SetLastError=true)]
+ 		static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+diff --git a/BepInEx/Paths.cs b/BepInEx/Paths.cs
+index 1e49e41..cc43b1d 100644
+--- a/BepInEx/Paths.cs
++++ b/BepInEx/Paths.cs
+@@ -15,7 +15,7 @@ namespace BepInEx
+ 			ExecutablePath = executablePath;
+ 			ProcessName = Path.GetFileNameWithoutExtension(executablePath);
+ 
+-			GameRootPath = PlatformHelper.Is(Platform.MacOS)
++			GameRootPath = PlatformDetection.OS.Is(OSKind.OSX)
+ 				? Utility.ParentDirectory(executablePath, 4)
+ 				: Path.GetDirectoryName(executablePath);
+ 

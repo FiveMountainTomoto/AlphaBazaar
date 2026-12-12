@@ -1,0 +1,1 @@
+{"card_struct": [538, 7, 24, 3], "card_dim": 128, "card_encoder": "placement", "split": true, "positions": true, "board_context": true, "after_critic": true, "return_bins": 51, "conditional_pool": true, "stage_actor": true, "v3_context": true, "input_masks": true, "factorized_actions": true, "patch_embedding": true, "d": 256, "layers": 3}

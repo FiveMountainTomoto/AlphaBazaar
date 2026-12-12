@@ -1,0 +1,22 @@
+# Build outputs & local game assemblies (never commit proprietary DLLs)
+**/bin/
+**/obj/
+bridge/sandbox/lib/
+bridge/sandbox/LiveRl/
+runtime/bin/
+runtime/runs/
+
+# Downloaded model weights & local game databases (fetched via GitHub Releases / local Steam)
+runtime/model/*.pt
+runtime/model/opponent_copies.tsv
+runtime/placer/*.pt
+runtime/data/*.db
+runtime/data/*.jsonl
+runtime/data/*.tsv
+
+# Python & OS artifacts
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+*.log

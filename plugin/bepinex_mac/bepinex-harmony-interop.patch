@@ -1,0 +1,18 @@
+diff --git a/HarmonyXInterop/HarmonyXInterop.csproj b/HarmonyXInterop/HarmonyXInterop.csproj
+index 200fb78..bfb8263 100644
+--- a/HarmonyXInterop/HarmonyXInterop.csproj
++++ b/HarmonyXInterop/HarmonyXInterop.csproj
+@@ -7,9 +7,9 @@
+     </PropertyGroup>
+ 
+     <ItemGroup>
+-        <PackageReference Include="HarmonyX" Version="2.9.0" />
++        <PackageReference Include="HarmonyX" Version="2.15.0" />
+         <PackageReference Include="Mono.Cecil" Version="0.10.4" />
+-        <PackageReference Include="MonoMod.RuntimeDetour" Version="22.1.29.1" />
+-        <PackageReference Include="MonoMod.Utils" Version="22.1.29.1" />
++        <PackageReference Include="MonoMod.RuntimeDetour" Version="25.3.0" />
++        <PackageReference Include="MonoMod.Utils" Version="25.0.8" />
+     </ItemGroup>
+ </Project>
+\ No newline at end of file

@@ -1,0 +1,57 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>annotations</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>BazaarSandbox</AssemblyName>
+    <RootNamespace>BazaarSandbox</RootNamespace>
+    <!-- The game assemblies are netstandard and trip modern analyzers; they are
+         reference data, not our code. -->
+    <NoWarn>$(NoWarn);CS0618;NU1701</NoWarn>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The replay player. Embedded so the arena html export produces one
+         file with no dependency on where the exe was run from. -->
+    <EmbeddedResource Include="Viewer\replay.html" LogicalName="replay.html" />
+    <EmbeddedResource Include="Viewer\lab.html" LogicalName="lab.html" />
+    <EmbeddedResource Include="Viewer\arena.css" LogicalName="arena.css" />
+    <EmbeddedResource Include="Viewer\player.js" LogicalName="player.js" />
+    <EmbeddedResource Include="Viewer\analysis.html" LogicalName="analysis.html" />
+    <EmbeddedResource Include="Viewer\analysis.css" LogicalName="analysis.css" />
+    <EmbeddedResource Include="Viewer\analysis.js" LogicalName="analysis.js" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Frozen copies of the shipped game assemblies. See lib/FROZEN_SHA256.txt.
+         These are NOT in version control; run tools/sync_lib.ps1 to repopulate. -->
+    <Reference Include="BazaarGameShared">
+      <HintPath>lib\BazaarGameShared.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="MessagePack">
+      <HintPath>lib\MessagePack.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="MessagePack.Annotations">
+      <HintPath>lib\MessagePack.Annotations.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>lib\Newtonsoft.Json.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Nanoid">
+      <HintPath>lib\Nanoid.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

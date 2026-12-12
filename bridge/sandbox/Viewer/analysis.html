@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>大巴扎阵容曲线与联动分析</title>
+  <style>/*__ANALYSIS_CSS__*/</style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <div>
+        <p class="eyebrow">大巴扎 · 版本锁定分析</p>
+        <h1 id="title">阵容曲线与联动分析</h1>
+        <p id="source" class="source"></p>
+      </div>
+      <div id="status" class="status"></div>
+    </header>
+
+    <section class="summary" id="summary"></section>
+
+    <section>
+      <div class="section-head">
+        <div><h2>固定时窗曲线</h2><p>相同随机种子下的平均累计值；防御为护盾、治疗、再生之和。</p></div>
+      </div>
+      <div class="legend" id="legend"></div>
+      <svg id="curve" role="img" aria-label="阵容累计输出和防御曲线"></svg>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <div><h2>单卡边际贡献</h2><p>逐张移除后重跑完整阵容；会同时计入被移除卡造成的直接与间接损失。</p></div>
+      </div>
+      <div class="table-wrap"><table id="cards"></table></div>
+    </section>
+
+    <section>
+      <div class="section-head graph-head">
+        <div><h2>阵容联动图</h2><p>物品按真实十格站位排列；箭头表示实际触发或数值作用，双卡模式表示共同存在产生的额外收益。</p></div>
+        <div class="graph-controls" role="group" aria-label="联动图模式">
+          <button type="button" data-graph-mode="interaction" aria-pressed="true">实际因果</button>
+          <button type="button" data-graph-mode="synergy" aria-pressed="false">双卡联动</button>
+        </div>
+      </div>
+      <div class="graph-legend" id="graph-legend"></div>
+      <div class="graph-wrap"><svg id="interaction-graph" role="img" aria-label="物品与效果的阵容联动图"></svg></div>
+      <p class="graph-detail" id="graph-detail" aria-live="polite">点击物品或效果节点可聚焦它的连接。</p>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <div><h2>牌间触发矩阵</h2><p>行是事件来源，列是响应或受影响对象；数字为代表种子中观察到的因果事件数。</p></div>
+      </div>
+      <div class="matrix-wrap" id="interaction-matrix"></div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <div><h2>双卡联动矩阵</h2><p>正数表示两张牌共同存在时产生超额收益，负数表示冲突或资源争夺；对角线是单卡边际贡献。</p></div>
+      </div>
+      <div class="matrix-wrap" id="synergy-matrix"></div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <div><h2>主要因果边</h2><p>触发、光环、属性修改和牌对玩家属性池的实际作用均来自模拟过程旁路记录。</p></div>
+      </div>
+      <div class="table-wrap"><table id="edges"></table></div>
+    </section>
+
+    <footer id="foot"></footer>
+  </main>
+  <script>const ANALYSIS = /*__ANALYSIS_DATA__*/null;</script>
+  <script>/*__ANALYSIS_JS__*/</script>
+</body>
+</html>

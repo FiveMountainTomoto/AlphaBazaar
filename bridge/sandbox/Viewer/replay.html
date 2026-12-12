@@ -1,0 +1,36 @@
+<title>Bazaar Sandbox Replay</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&display=swap" rel="stylesheet">
+<style>
+/*__CSS__*/
+.wrap { max-width: 1120px; margin: 0 auto; padding: 22px 16px 44px; }
+header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+header h1 { font-size: 19px; margin: 0; color: var(--gold); letter-spacing: .04em; font-weight: 700; }
+header .meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+footer { color: var(--dim); font-size: 10.5px; margin-top: 18px; line-height: 1.75; }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1 class="serif" id="title">Replay</h1>
+    <span class="meta" id="meta"></span>
+  </header>
+  <div id="stage"></div>
+  <footer id="foot"></footer>
+</div>
+
+<script>
+/*__PLAYER__*/
+</script>
+<script>
+(function () {
+  const fight = /*__FIGHT__*/null;
+  document.getElementById("title").textContent =
+    fight.sides[0].label + "  ⚔  " + fight.sides[1].label;
+  document.getElementById("meta").textContent =
+    "seed " + fight.seed + " · day " + fight.day + " · " + (fight.result.ms / 1000).toFixed(2) + "s";
+  document.getElementById("foot").textContent = fight.rulesLine;
+  BazaarReplay.mount(document.getElementById("stage"), fight);
+})();
+</script>

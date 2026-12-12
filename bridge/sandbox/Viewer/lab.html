@@ -1,0 +1,507 @@
+<title>Bazaar Sandbox Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/arena.css">
+<style>
+  .wrap { max-width: 1560px; margin: 0 auto; padding: 18px 16px 44px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  header h1 { font-size: 18px; margin: 0; color: var(--gold); letter-spacing: .05em; }
+  header .meta { color: var(--muted); font-size: 12px; }
+  header .grow { flex: 1; }
+
+  .layout { display: grid; grid-template-columns: 322px minmax(0, 1fr) 306px; gap: 14px; align-items: start; }
+  @media (max-width: 1240px) { .layout { grid-template-columns: 1fr; } }
+
+  .pane { background: var(--panel); border: 1px solid var(--rail); border-radius: 10px; padding: 12px 13px; }
+  .pane + .pane { margin-top: 12px; }
+  .pane h2 { font-size: 11px; margin: 0 0 9px; letter-spacing: .12em; color: var(--gold); text-transform: uppercase; }
+
+  label.row { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; font-size: 12px; }
+  label.row span { color: var(--muted); flex: 0 0 82px; }
+  input[type=text], input[type=number], select {
+    font: inherit; font-size: 12px; color: var(--ink); background: #0d121b;
+    border: 1px solid var(--rail); border-radius: 4px; padding: 4px 7px; min-width: 0; flex: 1;
+  }
+  input:focus, select:focus { outline: none; border-color: var(--gold-dim); }
+
+  /* tag chips */
+  .tagbox { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 8px; }
+  .tag {
+    font-size: 10.5px; padding: 2px 7px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--rail); color: var(--muted); background: #0d121b; user-select: none;
+  }
+  .tag:hover { border-color: var(--gold-dim); }
+  .tag.on { background: var(--gold); border-color: var(--gold); color: #14100a; font-weight: 700; }
+  .subhead { font-size: 10px; color: var(--dim); letter-spacing: .08em; margin: 9px 0 3px; text-transform: uppercase; }
+
+  /* palette */
+  .results { max-height: 300px; overflow-y: auto; margin-top: 6px; }
+  .hit { display: flex; align-items: center; gap: 8px; padding: 4px 5px; border-radius: 5px; font-size: 12px; }
+  .hit:hover { background: #1b2330; }
+  .hit .to { margin-left: auto; display: flex; gap: 3px; }
+  .hit .to button { padding: 1px 7px; font-size: 11px; }
+  .hit .sub { color: var(--dim); font-size: 10px; }
+  .count { color: var(--dim); font-size: 11px; }
+
+  /* a card face, used at every size in the palette and the rosters */
+  .face {
+    position: relative; flex: 0 0 auto; border-radius: 3px; overflow: hidden;
+    background: #0c1017 center/cover no-repeat; border: 1px solid var(--rail);
+  }
+  .face.noart { background: linear-gradient(160deg, #1d2534, #131924); }
+  .face.noart::after {
+    content: attr(data-initials); position: absolute; inset: 0;
+    display: grid; place-items: center; color: #5d6a7d;
+    font-family: Cinzel, Georgia, serif; font-weight: 700;
+  }
+
+  /* editable rosters */
+  .roster { display: flex; flex-wrap: wrap; gap: 6px; min-height: 40px; align-items: flex-start; }
+  .slotcard { position: relative; height: 66px; border-width: 2px; cursor: pointer; border-radius: 4px; }
+  .slotcard.t-Bronze { border-color: var(--bronze); }
+  .slotcard.t-Silver { border-color: var(--silver); }
+  .slotcard.t-Gold { border-color: var(--goldtier); }
+  .slotcard.t-Diamond { border-color: var(--diamond); }
+  .slotcard.t-Legendary { border-color: var(--legendary); }
+  .slotcard.sel { box-shadow: 0 0 0 2px var(--gold); }
+  .slotcard .tip {
+    position: absolute; inset: auto 0 0 0; font-size: 8px; line-height: 1.2; padding: 1px 3px;
+    background: rgba(6,8,12,.86); text-align: center; overflow: hidden;
+    white-space: nowrap; text-overflow: ellipsis; z-index: 2;
+  }
+  .slotcard .kill {
+    position: absolute; top: -6px; right: -6px; width: 16px; height: 16px; border-radius: 50%;
+    background: #d9524f; color: #fff; font-size: 11px; line-height: 15px; text-align: center;
+    display: none; border: 1px solid #000; z-index: 3;
+  }
+  .slotcard:hover .kill { display: block; }
+  .rosterhead { display: flex; align-items: center; gap: 8px; margin: 12px 0 6px; }
+  .rosterhead b { font-size: 11px; letter-spacing: .1em; color: var(--muted); text-transform: uppercase; }
+  .rosterhead .count { margin-left: auto; }
+
+  /* tuning */
+  .attr { display: grid; grid-template-columns: 1fr 62px 62px; gap: 5px; align-items: center; margin-bottom: 4px; }
+  .attr .nm { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .attr input { padding: 3px 5px; font-size: 11px; text-align: right; }
+  .attrhead { display: grid; grid-template-columns: 1fr 62px 62px; gap: 5px; font-size: 10px; color: var(--dim); margin-bottom: 4px; }
+  .attrhead div:not(:first-child) { text-align: right; }
+  .note { font-size: 10.5px; color: var(--dim); line-height: 1.6; margin-top: 8px; }
+  .adder { display: flex; gap: 5px; margin-top: 7px; }
+
+  #run { background: var(--gold); color: #14100a; border-color: var(--gold); font-weight: 700; padding: 7px 20px; }
+  .status { color: var(--muted); font-size: 12px; }
+  .status.err { color: #ff6b6b; }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1 class="serif">Bazaar Sandbox Lab</h1>
+    <span class="meta" id="meta">…</span>
+    <span class="grow"></span>
+    <button id="lang">EN</button>
+    <button id="run">▶</button>
+    <span class="status" id="status"></span>
+  </header>
+
+  <div class="layout">
+    <div>
+      <div class="pane">
+        <h2 data-t="palette">卡池</h2>
+        <label class="row"><span data-t="search">搜索</span><input type="text" id="q"></label>
+        <label class="row"><span data-t="kind">类型</span>
+          <select id="qkind"><option value="item" data-t="items">物品</option><option value="skill" data-t="skills">技能</option></select>
+        </label>
+        <label class="row"><span data-t="hero">英雄</span><select id="qhero"></select></label>
+        <label class="row"><span data-t="size">大小</span><select id="qsize"></select></label>
+        <div class="subhead" data-t="type_tags">类型词条</div>
+        <div class="tagbox" id="tagbox"></div>
+        <div class="subhead" data-t="mech_tags">机制词条</div>
+        <div class="tagbox" id="hiddenbox"></div>
+        <div class="count" id="hits"></div>
+        <div class="results" id="results"></div>
+      </div>
+
+      <div class="pane">
+        <h2 data-t="match">对局</h2>
+        <label class="row"><span data-t="day">天数</span><input type="number" id="day" value="10" min="1" max="13"></label>
+        <label class="row"><span data-t="seed">随机种子</span><input type="number" id="seed" value="12345"></label>
+        <label class="row"><span data-t="myhp">我方血量</span><input type="number" id="hp0" value="3500"></label>
+        <label class="row"><span data-t="foehp">敌方血量</span><input type="number" id="hp1" value="3500"></label>
+        <label class="row"><span data-t="npc">敌方 NPC</span><select id="vs"></select></label>
+        <label class="row"><span data-t="crit">暴击</span><select id="crit"><option value="1" data-t="on">开</option><option value="0" data-t="off">关</option></select></label>
+        <label class="row"><span data-t="tempo">Tempo</span><select id="tempo"><option value="1" data-t="on">开</option><option value="0" data-t="off">关</option></select></label>
+        <label class="row"><span data-t="burn">燃烧衰减</span>
+          <select id="burn"><option value="percent">−3% / tick</option><option value="flat">−1 / tick</option></select>
+        </label>
+      </div>
+    </div>
+
+    <div>
+      <div class="pane">
+        <h2 data-t="boards">阵容</h2>
+        <div class="rosterhead"><b data-t="foe_board">敌方 盘面</b><span class="count" id="c1">0</span></div>
+        <div class="roster" id="board1"></div>
+        <div class="rosterhead"><b data-t="foe_skills">敌方 技能</b><span class="count" id="k1">0</span></div>
+        <div class="roster" id="skills1"></div>
+        <div class="divider"></div>
+        <div class="rosterhead"><b data-t="my_board">我方 盘面</b><span class="count" id="c0">0</span></div>
+        <div class="roster" id="board0"></div>
+        <div class="rosterhead"><b data-t="my_skills">我方 技能</b><span class="count" id="k0">0</span></div>
+        <div class="roster" id="skills0"></div>
+      </div>
+
+      <div class="pane">
+        <h2 data-t="replay">回放</h2>
+        <div id="stage"><div class="note" data-t="empty_stage">还没打过。左边挑卡放进阵容，然后按开打。</div></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="pane" id="tuner"></div>
+    </div>
+  </div>
+</div>
+
+<script src="/player.js"></script>
+<script>
+(function () {
+  "use strict";
+  const $ = id => document.getElementById(id);
+
+  const T = {
+    zh: { palette:"卡池", search:"搜索", kind:"类型", items:"物品", skills:"技能", hero:"英雄",
+          size:"大小", type_tags:"类型词条", mech_tags:"机制词条", match:"对局", day:"天数",
+          seed:"随机种子", myhp:"我方血量", foehp:"敌方血量", npc:"敌方 NPC", crit:"暴击",
+          tempo:"Tempo", burn:"燃烧衰减", on:"开", off:"关", boards:"阵容",
+          foe_board:"敌方 盘面", foe_skills:"敌方 技能", my_board:"我方 盘面", my_skills:"我方 技能",
+          replay:"回放", empty_stage:"还没打过。左边挑卡放进阵容，然后按开打。", tune:"调参",
+          pick_card:"在阵容里点一张卡，这里就能改它的品质、附魔和每一条数值。",
+          tier:"品质", ench:"附魔", none:"（无）", attr:"数值", set_to:"改成", plus:"+加值",
+          add_attr:"+ 添加一条数值…", run:"▶ 开打", running:"模拟中…", all:"(全部)",
+          mine:"我", foe:"敌", empty:"空", noart:"无卡图", nohit:"没有匹配的卡",
+          hits:"命中 %d 张（最多显示 %d）", passive:"被动",
+          tuneNote:"「改成」直接替换印刷值，「+加值」在原值上加。派生数值要用加值：一条写成"
+                 + "「造成等于本物品护盾的伤害」的能力读的是调完的护盾，所以给护盾 +b、给伤害 +a，"
+                 + "最终打出的是 护盾 + b + a。冷却单位是毫秒。" },
+    en: { palette:"Pool", search:"Search", kind:"Kind", items:"Items", skills:"Skills", hero:"Hero",
+          size:"Size", type_tags:"Type tags", mech_tags:"Mechanic tags", match:"Match", day:"Day",
+          seed:"Seed", myhp:"My health", foehp:"Their health", npc:"NPC board", crit:"Crit",
+          tempo:"Tempo", burn:"Burn decay", on:"on", off:"off", boards:"Boards",
+          foe_board:"Their board", foe_skills:"Their skills", my_board:"My board", my_skills:"My skills",
+          replay:"Replay", empty_stage:"Nothing run yet. Add cards on the left, then hit run.",
+          tune:"Tune", pick_card:"Click a card in a board to change its tier, enchantment and numbers.",
+          tier:"Tier", ench:"Enchant", none:"(none)", attr:"Attribute", set_to:"set", plus:"+add",
+          add_attr:"+ add an attribute…", run:"▶ Run", running:"simulating…", all:"(all)",
+          mine:"me", foe:"foe", empty:"empty", noart:"no art", nohit:"nothing matches",
+          hits:"%d matches (showing %d)", passive:"passive",
+          tuneNote:"\"set\" replaces the printed value; \"+add\" adds to it. Derived values need "
+                 + "+add: an ability written as \"damage equal to this item's Shield\" reads the tuned "
+                 + "Shield, so +b on Shield and +a on the damage lands Shield + b + a. Cooldowns are ms." },
+  };
+
+  let lang = "zh";
+  const t = k => T[lang][k];
+  const label = c => (lang === "zh" && c.zh) ? c.zh : c.name;
+
+  const state = { sides: [{ cards: [], skills: [] }, { cards: [], skills: [] }], selected: null };
+  const filters = { tags: new Set(), hidden: new Set() };
+  let catalog = null;
+  const SHOW = 100;
+
+  const artUrl = name => "/api/art?card=" + encodeURIComponent(name);
+  const esc = s => s.replace(/[&<>"]/g, ch => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[ch]));
+
+  // A card face at a given height. Size 1/2/3 keeps the game's 1:2:3 footprint.
+  function face(card, height, cls) {
+    const node = document.createElement("div");
+    node.className = "face " + (cls || "") + (card.hasArt ? "" : " noart");
+    node.style.height = height + "px";
+    node.style.width = Math.round(height * (0.72 + 0.5 * ((card.size || 1) - 1))) + "px";
+    if (card.hasArt) node.style.backgroundImage = "url(" + artUrl(card.name) + ")";
+    else {
+      node.dataset.initials = card.name.replace(/[^A-Za-z ]/g, "")
+        .split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join("") || "?";
+      node.style.fontSize = Math.round(height * 0.3) + "px";
+      node.title = t("noart");
+    }
+    return node;
+  }
+
+  // ---------------- catalog ----------------
+  fetch("/api/catalog").then(r => r.json()).then(data => {
+    catalog = data;
+    $("vs").innerHTML = '<option value=""></option>' +
+      data.monsters.map(m => '<option value="' + esc(m.name) + '">day ' + m.day + " · " + esc(m.name) + '</option>').join("");
+    for (const [box, list, set] of [[$("tagbox"), data.tags, filters.tags],
+                                    [$("hiddenbox"), data.hiddenTags, filters.hidden]]) {
+      for (const name of list) {
+        const chip = document.createElement("span");
+        chip.className = "tag";
+        chip.textContent = name;
+        chip.onclick = () => {
+          set.has(name) ? set.delete(name) : set.add(name);
+          chip.classList.toggle("on", set.has(name));
+          search();
+        };
+        box.append(chip);
+      }
+    }
+    applyLang();
+    search();
+  }).catch(err => { $("meta").textContent = "catalog failed: " + err; });
+
+  function pool() { return $("qkind").value === "skill" ? catalog.skills : catalog.items; }
+
+  function search() {
+    if (!catalog) return;
+    const q = $("q").value.trim().toLowerCase();
+    const hero = $("qhero").value, size = $("qsize").value;
+    const isSkill = $("qkind").value === "skill";
+
+    const all = pool().filter(c =>
+      // matches either language, so a Chinese search still finds an English name
+      (!q || c.name.toLowerCase().includes(q) || (c.zh || "").includes(q)) &&
+      (!hero || c.heroes.includes(hero)) &&
+      (!size || c.size === ({ Small: 1, Medium: 2, Large: 3 })[size]) &&
+      [...filters.tags].every(tag => (c.tags || []).includes(tag)) &&
+      [...filters.hidden].every(tag => (c.hidden || []).includes(tag))
+    );
+    $("hits").textContent = t("hits").replace("%d", all.length)
+                                     .replace("%d", Math.min(all.length, SHOW));
+
+    const box = $("results");
+    box.innerHTML = "";
+    if (!all.length) { box.append(note(t("nohit"))); return; }
+    for (const c of all.slice(0, SHOW)) {
+      const row = document.createElement("div");
+      row.className = "hit";
+      const text = document.createElement("div");
+      text.innerHTML = "<div>" + esc(label(c)) + "</div><div class='sub'>" +
+        c.tiers[0] + (c.cd ? " · " + (c.cd / 1000) + "s" : "") +
+        (c.tags && c.tags.length ? " · " + c.tags.join("/") : "") + "</div>";
+      const to = document.createElement("div");
+      to.className = "to";
+      for (const side of [0, 1]) {
+        const b = document.createElement("button");
+        b.textContent = side ? t("foe") : t("mine");
+        b.onclick = () => add(side, isSkill ? "skills" : "cards", c);
+        to.append(b);
+      }
+      row.append(face(c, 30), text, to);
+      box.append(row);
+    }
+  }
+
+  function note(text) {
+    const d = document.createElement("div");
+    d.className = "note";
+    d.textContent = text;
+    return d;
+  }
+
+  $("q").oninput = search;
+  $("qkind").onchange = search;
+  $("qhero").onchange = search;
+  $("qsize").onchange = search;
+
+  // ---------------- roster ----------------
+  function add(side, list, card) {
+    state.sides[side][list].push({
+      name: card.name, zh: card.zh, tier: card.tiers[0], ench: "",
+      set: {}, add: {}, size: card.size || 1, hasArt: card.hasArt,
+      attrsByTier: card.attrs || {},
+    });
+    state.selected = { side, list, index: state.sides[side][list].length - 1 };
+    draw();
+  }
+
+  function draw() {
+    for (const side of [0, 1]) {
+      drawList(side, "cards", $("board" + side), $("c" + side));
+      drawList(side, "skills", $("skills" + side), $("k" + side));
+    }
+    drawTuner();
+  }
+
+  function drawList(side, list, host, counter) {
+    const entries = state.sides[side][list];
+    counter.textContent = entries.length;
+    host.innerHTML = "";
+    if (!entries.length) { host.append(note(t("empty"))); return; }
+    entries.forEach((entry, index) => {
+      const sel = state.selected && state.selected.side === side &&
+                  state.selected.list === list && state.selected.index === index;
+      // Skills have no board footprint, so they all render at one slot wide.
+      const node = face({ name: entry.name, size: list === "skills" ? 1 : entry.size,
+                          hasArt: entry.hasArt }, 66,
+                        "slotcard t-" + entry.tier + (sel ? " sel" : ""));
+      node.title = entry.name + (entry.zh ? " · " + entry.zh : "");
+      const tip = document.createElement("div");
+      tip.className = "tip";
+      tip.textContent = label(entry);
+      const kill = document.createElement("div");
+      kill.className = "kill";
+      kill.textContent = "×";
+      node.append(tip, kill);
+      node.onclick = ev => {
+        if (ev.target.classList.contains("kill")) { entries.splice(index, 1); state.selected = null; }
+        else state.selected = { side, list, index };
+        draw();
+      };
+      host.append(node);
+    });
+  }
+
+  // ---------------- tuner ----------------
+  function drawTuner() {
+    const pane = $("tuner");
+    pane.innerHTML = "";
+    const head = document.createElement("h2");
+    head.textContent = t("tune");
+    pane.append(head);
+
+    const sel = state.selected;
+    if (!sel) { pane.append(note(t("pick_card"))); return; }
+    const entry = state.sides[sel.side][sel.list][sel.index];
+
+    const title = document.createElement("div");
+    title.style.cssText = "font-size:13px;margin-bottom:9px";
+    title.textContent = (sel.side ? t("foe") : t("mine")) + " · " + label(entry);
+    pane.append(title);
+
+    const tiers = Object.keys(entry.attrsByTier);
+    pane.append(field(t("tier"), select(tiers, entry.tier, v => { entry.tier = v; draw(); })));
+    if (sel.list === "cards")
+      pane.append(field(t("ench"), select([""].concat(catalog.enchants), entry.ench,
+                                          v => { entry.ench = v; draw(); }, t("none"))));
+
+    const cols = document.createElement("div");
+    cols.className = "attrhead";
+    cols.innerHTML = "<div>" + t("attr") + "</div><div>" + t("set_to") +
+                     "</div><div>" + t("plus") + "</div>";
+    pane.append(cols);
+
+    const printed = entry.attrsByTier[entry.tier] || {};
+    const known = Object.keys(printed)
+      .concat(Object.keys(entry.set), Object.keys(entry.add))
+      .filter((v, i, a) => a.indexOf(v) === i).sort();
+    for (const attr of known) pane.append(attrRow(entry, attr, printed));
+
+    const adder = document.createElement("div");
+    adder.className = "adder";
+    const pick = document.createElement("select");
+    pick.innerHTML = '<option value="">' + t("add_attr") + "</option>" +
+      catalog.attributes.filter(a => !known.includes(a)).map(a => "<option>" + a + "</option>").join("");
+    pick.onchange = () => { if (pick.value) { entry.add[pick.value] = 0; drawTuner(); } };
+    adder.append(pick);
+    pane.append(adder, note(t("tuneNote")));
+  }
+
+  function field(text, control) {
+    const row = document.createElement("label");
+    row.className = "row";
+    const span = document.createElement("span");
+    span.textContent = text;
+    row.append(span, control);
+    return row;
+  }
+
+  function select(options, value, onchange, blank) {
+    const s = document.createElement("select");
+    s.innerHTML = options.map(o => '<option value="' + o + '"' + (o === value ? " selected" : "") +
+                                   ">" + (o === "" ? (blank || "—") : o) + "</option>").join("");
+    s.onchange = () => onchange(s.value);
+    return s;
+  }
+
+  function attrRow(entry, attr, printed) {
+    const row = document.createElement("div");
+    row.className = "attr";
+    const name = document.createElement("div");
+    name.className = "nm";
+    name.textContent = attr;
+    name.title = attr + " (" + entry.tier + ": " + (printed[attr] != null ? printed[attr] : "—") + ")";
+
+    const abs = document.createElement("input");
+    abs.type = "number";
+    abs.placeholder = printed[attr] != null ? printed[attr] : "—";
+    if (entry.set[attr] != null) abs.value = entry.set[attr];
+    abs.oninput = () => { if (abs.value === "") delete entry.set[attr]; else entry.set[attr] = +abs.value; };
+
+    const add = document.createElement("input");
+    add.type = "number";
+    add.placeholder = "0";
+    if (entry.add[attr]) add.value = entry.add[attr];
+    add.oninput = () => {
+      if (add.value === "" || +add.value === 0) delete entry.add[attr];
+      else entry.add[attr] = +add.value;
+    };
+
+    row.append(name, abs, add);
+    return row;
+  }
+
+  // ---------------- language ----------------
+  function applyLang() {
+    for (const node of document.querySelectorAll("[data-t]")) node.textContent = t(node.dataset.t);
+    $("lang").textContent = lang === "zh" ? "EN" : "中";
+    $("run").textContent = t("run");
+    $("q").placeholder = t("search");
+    if (catalog) {
+      $("meta").textContent = catalog.items.length + " items · " + catalog.skills.length +
+        " skills · " + catalog.monsters.length + " NPC · art " + catalog.artCount;
+      $("qhero").innerHTML = '<option value="">' + t("all") + "</option>" +
+        catalog.heroes.map(h => '<option value="' + h + '">' + h + "</option>").join("");
+      $("qsize").innerHTML = '<option value="">' + t("all") + "</option>" +
+        catalog.sizes.map(s => '<option value="' + s + '">' + s + "</option>").join("");
+      $("vs").options[0].textContent = t("all");
+    }
+    draw();
+    search();
+  }
+
+  $("lang").onclick = () => { lang = lang === "zh" ? "en" : "zh"; applyLang(); };
+
+  // ---------------- run ----------------
+  $("run").onclick = () => {
+    const vs = $("vs").value;
+    const body = {
+      day: +$("day").value, seed: +$("seed").value,
+      crit: $("crit").value === "1", tempo: $("tempo").value === "1",
+      burnDecay: $("burn").value,
+      sides: [0, 1].map(s => ({
+        hp: +$("hp" + s).value,
+        vs: s === 1 ? (vs || null) : null,
+        cards: state.sides[s].cards.map(strip),
+        skills: state.sides[s].skills.map(strip),
+      })),
+    };
+    $("run").disabled = true;
+    $("status").className = "status";
+    $("status").textContent = t("running");
+    fetch("/api/simulate", { method: "POST", headers: { "Content-Type": "application/json" },
+                             body: JSON.stringify(body) })
+      .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || r.statusText); return j; }))
+      .then(fight => {
+        $("status").textContent = fight.result.winner + " · " + fight.result.reason +
+          " · " + (fight.result.ms / 1000).toFixed(2) + "s";
+        BazaarReplay.mount($("stage"), fight, lang).play();
+      })
+      .catch(err => { $("status").className = "status err"; $("status").textContent = String(err.message || err); })
+      .finally(() => { $("run").disabled = false; });
+  };
+
+  function strip(e) {
+    return { name: e.name, tier: e.tier, ench: e.ench || null, set: e.set, add: e.add };
+  }
+
+  $("vs").onchange = () => {
+    const on = !!$("vs").value;
+    $("hp1").disabled = on;
+    for (const node of [$("board1"), $("skills1")]) node.style.opacity = on ? .35 : 1;
+  };
+
+  applyLang();
+})();
+</script>

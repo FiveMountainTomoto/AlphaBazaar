@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <AssemblyName>BazaarStateDump</AssemblyName>
+    <RootNamespace>BazaarStateDump</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GameDir Condition="'$(GameDir)' == ''">$(HOME)/Library/Application Support/Steam/steamapps/common/The Bazaar</GameDir>
+    <ManagedPath>$(GameDir)/TheBazaar.app/Contents/Resources/Data/Managed</ManagedPath>
+    <BepInExCore>$(GameDir)/BepInEx/core</BepInExCore>
+  </PropertyGroup>
+
+  <!-- Compile against the installed game and BepInEx; nothing is copied next to the plugin. -->
+  <ItemGroup>
+    <Reference Include="$(BepInExCore)/BepInEx.dll" Private="false" />
+    <Reference Include="$(BepInExCore)/0Harmony.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/TheBazaarRuntime.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/BazaarGameClient.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/BazaarGameShared.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/BazaarBattleService.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/Newtonsoft.Json.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.UI.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/Unity.TextMeshPro.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.UIModule.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.PhysicsModule.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/DOTween.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.ScreenCaptureModule.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.ImageConversionModule.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.IMGUIModule.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.TextRenderingModule.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.TextCoreFontEngineModule.dll" Private="false" />
+    <Reference Include="$(ManagedPath)/UnityEngine.AnimationModule.dll" Private="false" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,5 @@
+# Shipped game assemblies. Reference data, never redistributed.
+# Repopulate with tools/sync_lib.ps1; hashes recorded in lib/FROZEN_SHA256.txt.
+lib/
+bin/
+obj/
