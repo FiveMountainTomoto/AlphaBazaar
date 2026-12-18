@@ -260,8 +260,8 @@ def main(argv=None):
     header = env.header
     print("env:", {k: header[k] for k in ("G", "E", "F", "O", "vocab", "record_bytes", "decision_kinds",
                                          "option_kinds", "hero", "split") if k in header}, flush=True)
-    if tables is not None and len(tables[2]) + 1 != int(header["vocab"]):
-        raise SystemExit(f"card tables have {len(tables[2]) + 1} rows but the env vocabulary is {header['vocab']}: "
+    if tables is not None and len(tables[0]) != int(header["vocab"]):
+        raise SystemExit(f"card tables have {len(tables[0])} rows but the env vocabulary is {header['vocab']}: "
                          "--vocab-db/--struct-db do not belong together")
 
     state, config, start_step, opt_state = None, None, 0, None
