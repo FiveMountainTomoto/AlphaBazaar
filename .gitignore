@@ -9,6 +9,7 @@ runtime/runs/
 # Downloaded model weights & local game databases (fetched via GitHub Releases / local Steam)
 runtime/model/*.pt
 runtime/model/opponent_copies.tsv
+runtime/model/policy_config_*.json
 runtime/placer/*.pt
 runtime/data/*.db
 runtime/data/*.jsonl
