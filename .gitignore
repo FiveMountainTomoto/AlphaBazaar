@@ -22,4 +22,5 @@ __pycache__/
 .DS_Store
 *.log
 .cache/
+dist/
 
