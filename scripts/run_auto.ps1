@@ -8,7 +8,8 @@
 #>
 param(
     [string]$GameDir = '',
-    [switch]$LaunchGame
+    [switch]$LaunchGame,
+    [string]$Hero = 'Vanessa'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -29,4 +30,4 @@ $env:LIVE_RL_CACHE = Join-Path $root 'runtime'
 if (-not $env:LIVE_RL_SPARRING) { $env:LIVE_RL_SPARRING = '32' }
 
 & (Join-Path $root '.venv\Scripts\python.exe') -u (Join-Path $root 'python\live_rl\drive.py') `
-    --hud window --no-video --take-over --pace human --runs 10 @args
+    --hero $Hero --hud window --no-video --take-over --pace human --runs 10 @args

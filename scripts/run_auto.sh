@@ -7,4 +7,4 @@ export LIVE_RL_CACHE="$REPO_ROOT/runtime"
 export LIVE_RL_SPARRING="${LIVE_RL_SPARRING:-32}"
 
 exec "$REPO_ROOT/.venv/bin/python" -u "$REPO_ROOT/python/live_rl/drive.py" \
-  --no-video --take-over --pace human --runs 10 "$@"
+  --hero "${LIVE_RL_HERO:-Vanessa}" --no-video --take-over --pace human --runs 10 "$@"

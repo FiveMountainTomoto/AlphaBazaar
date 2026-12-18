@@ -346,7 +346,8 @@ class Driver:
         self.want_mode = "Ranked" if getattr(args, "mode", "unranked") == "ranked" else "Unranked"
         self.bot = autoplay.Bot(seed=args.seed, explore=0)
         self.br = self.bot.br
-        self.bridge = live.Bridge(hero="Vanessa", db=db)
+        self.hero = getattr(args, "hero", None) or "Vanessa"
+        self.bridge = live.Bridge(hero=self.hero, db=db)
         # English bridge labels -> Chinese for the HUD window (names from the game's own zh-CN table).
         self.zh = zh_display.Translator(db if db and os.path.exists(db) else live.VOCAB_DB)
         self.gamedata = digest
@@ -568,9 +569,9 @@ class Driver:
         hint = bool(self.args.advisor or self.args.wait_run or self.args.dry_run)
         if actual_mode != self.want_mode and not hint:
             raise SystemExit(f"refusing: this run is {actual_mode}, expected {self.want_mode}")
-        if hero != "Vanessa":
+        if hero != self.hero:
             if not hint:
-                raise SystemExit(f"refusing: the hero is {hero}; the policy is Vanessa's")
+                raise SystemExit(f"refusing: the hero is {hero}; this driver plays {self.hero} (--hero)")
             return False
         return True
 
@@ -716,7 +717,7 @@ class Driver:
         if not self.check(s):
             hero = (s.get("player") or {}).get("hero")
             self._write_highlight(phase=phase_str, ttl_ms=15000,
-                                  status=f"当前英雄 {hero} 暂不支持（模型仅 Vanessa）· 请开/继续一局 Vanessa")
+                                  status=f"当前英雄 {hero} 暂不支持（模型仅 {self.hero}）· 请开/继续一局 {self.hero}")
             time.sleep(2)
             return "idle"
         self.last_state = s
@@ -978,7 +979,9 @@ class Driver:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--runs", type=int, default=1, help="runs to play (default: new Normal Vanessa run)")
+    parser.add_argument("--runs", type=int, default=1, help="runs to play (default: new Normal run of --hero)")
+    parser.add_argument("--hero", default="Vanessa",
+                        help="hero this driver plays/advises; the model in runtime/model must be trained for it (default: Vanessa)")
     parser.add_argument("--mode", choices=("unranked", "ranked"), default="unranked",
                         help="play mode to start and enforce (default: unranked / Normal)")
     parser.add_argument("--steps", type=int, default=3000, help="pages per run at most")
@@ -1064,8 +1067,8 @@ def main():
             else:
                 if args.dry_run:
                     raise SystemExit("dry run: no run going to watch")
-                if not autoplay.new_run(driver.bot, "Vanessa", mode=driver.want_mode):
-                    raise SystemExit(f"could not start a {driver.want_mode} Vanessa run")
+                if not autoplay.new_run(driver.bot, driver.hero, mode=driver.want_mode):
+                    raise SystemExit(f"could not start a {driver.want_mode} {driver.hero} run")
                 driver.memory = {"seed": args.seed * 1000 + index}
                 driver.run_key = time.strftime("%Y%m%d_%H%M%S")
             driver.play_run(args.steps)
@@ -1112,12 +1115,12 @@ def replay(args, db):
     states = load_states(folder)
     points = actions(folder, states)
     stats = collections.Counter()
-    with live.Bridge(hero="Vanessa", db=db) as b:
+    with live.Bridge(hero=args.hero, db=db) as b:
         policy = live.Champion(b.header)
         memory = {"seed": args.seed}
         seen = set()
         for seq, act in points:
-            if seq in seen or (states[seq].get("player") or {}).get("hero") != "Vanessa":
+            if seq in seen or (states[seq].get("player") or {}).get("hero") != args.hero:
                 continue
             seen.add(seq)
             if args.limit and len(seen) > args.limit:
