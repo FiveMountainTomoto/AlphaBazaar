@@ -23,7 +23,8 @@ param(
     [string]$Python = 'python',
     [string]$NuGetSource = 'https://api.nuget.org/v3/index.json',
     [switch]$SkipPython,
-    [switch]$NoAutoStart
+    [switch]$NoAutoStart,
+    [string]$Hero = 'Vanessa'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -72,7 +73,7 @@ if ($NoAutoStart) {
     $cfg = [ordered]@{
         python = (Join-Path $root '.venv\Scripts\python.exe')
         script = (Join-Path $root 'python\live_rl\drive.py')
-        args   = @('--advisor', '--hud', 'window', '--no-video', '--take-over', '--wait-run', '--runs', '100')
+        args   = @('--hero', $Hero, '--advisor', '--hud', 'window', '--no-video', '--take-over', '--wait-run', '--runs', '100')
         cwd    = $root
         log    = (Join-Path $root 'runtime\driver.log')
         env    = [ordered]@{
