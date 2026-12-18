@@ -54,8 +54,10 @@ public sealed class ModelPlacement : IPlacementProvider, IDisposable
             Connect();
             return;
         }
-        _process = Process.Start(new ProcessStartInfo("/bin/sh", new[] { "-c", command })
-            { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false })!;
+        var shell = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh";
+        var shellArgs = OperatingSystem.IsWindows() ? new[] { "/d", "/s", "/c", command } : new[] { "-c", command };
+        _process = Process.Start(new ProcessStartInfo(shell, shellArgs)
+            { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
         _reader = _process.StandardOutput;
         _writer = _process.StandardInput;
         var ready = _reader.ReadLine();

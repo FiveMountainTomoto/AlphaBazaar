@@ -37,7 +37,9 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -46,6 +48,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "bazaar_plugin"))
 import bridge as live  # noqa: E402
 import autoplay  # noqa: E402  (bazaar_ctl, state_text: BAZAAR_GAME picks the install)
+import zh as zh_display  # noqa: E402  (Chinese labels for the HUD window; display only)
 
 RUNS = os.path.join(live.CACHE, "runs")
 # Run memory (Phi, Fates, target board, skill order, the encounter being played) saved after every decision, one file
@@ -56,8 +59,17 @@ MEMORY_STORE = os.path.join(RUNS, "memory")
 ALLOWED_OPS = {"select_encounter", "select_item", "select_skill", "sell", "move", "reroll", "exit", "pedestal"}
 END = ("EndRunVictory", "EndRunDefeat")
 DECISIONS = {"encounter", "shop", "event_step", "event_offer", "levelup", "monster", "loot", "target"}
+SIZE_CELLS = {"Small": 1, "Medium": 2, "Large": 3}
 TRAINED_GAMEDATA = "9b8adf4366512ce6b1fcba1e17aaf64e"  # .cache/live_2026-10-13/GameData.db, the trial's (19.2)
-CLIENT_CACHE = os.path.expanduser("~/Library/Application Support/com.TempoStorm.TheBazaar/prod/cache")
+CLIENT_CACHE_CANDIDATES = [
+    os.environ.get("LIVE_RL_CLIENT_CACHE"),
+    os.path.expanduser("~/Library/Application Support/com.TempoStorm.TheBazaar/prod/cache"),  # macOS
+    os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), "AppData", "LocalLow",
+                 "Tempo Storm", "The Bazaar", "prod", "cache"),  # Windows (Unity persistentDataPath)
+    os.path.expanduser("~/.config/unity3d/Tempo Storm/The Bazaar/prod/cache"),  # Linux
+]
+CLIENT_CACHE = next((p for p in CLIENT_CACHE_CANDIDATES if p and os.path.exists(os.path.join(p, "GameData.db"))),
+                    CLIENT_CACHE_CANDIDATES[1])
 
 
 def md5(path):
@@ -212,6 +224,122 @@ def snapshot_lineup(state):
     return {"board": board, "stash": stash, "skills": skills, "stats": stats}
 
 
+def spawn_hud_window(state_dir):
+    """--hud window: the HUD as a separate always-on-top OS window (python/hud/hud_window.py).
+
+    The plugin draws nothing inside the game: the window is the only place the recommendations show, it
+    reads highlight.json and writes ai_mode.json (+ autoplay.flag). None on failure (the recommendations
+    are still written to highlight.json and the run logs)."""
+    script = os.path.normpath(os.path.join(HERE, "..", "hud", "hud_window.py"))
+    if not os.path.exists(script):
+        print(f"warning: {script} not found; no HUD window is shown", flush=True)
+        return None
+    kwargs = {"stdin": subprocess.DEVNULL}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no extra console window
+    try:
+        proc = subprocess.Popen([sys.executable, script, "--state-dir", state_dir], **kwargs)
+    except OSError as exc:
+        print(f"warning: could not start the HUD window: {exc}", flush=True)
+        return None
+    print(f"HUD window started (pid {proc.pid}); it is the only HUD (nothing is drawn in the game)", flush=True)
+    return proc
+
+
+def start_heartbeat(state_dir):
+    """driver.lock in the state folder, refreshed every 2 s while a driver runs (pid + time).
+
+    The plugin's autostart (autostart.json) and the launch scripts check it so a second driver is never
+    started on top of a live one; a lock older than 20 s (driver killed) is ignored."""
+    lock = os.path.join(state_dir, "driver.lock")
+    try:
+        fresh = time.time() - os.path.getmtime(lock) <= 20
+    except OSError:
+        fresh = False
+    if fresh:
+        return None, lock
+    stop = threading.Event()
+
+    def write():
+        try:
+            os.makedirs(state_dir, exist_ok=True)
+            with open(lock, "w", encoding="utf-8") as f:
+                json.dump({"pid": os.getpid(), "t": int(time.time() * 1000)}, f)
+        except OSError:
+            pass
+
+    def beat():
+        while not stop.wait(2.0):
+            write()
+
+    write()
+    threading.Thread(target=beat, name="driver-heartbeat", daemon=True).start()
+    return stop, lock
+
+
+def wait_for_run(driver):
+    """--wait-run: sit at the menu until a run is going (the player started or resumed it); nothing is clicked."""
+    said = 0.0
+    while True:
+        try:
+            state = driver.br.state()
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            state = {}
+        run = state.get("run") or {}
+        page = (state.get("state") or {}).get("name")
+        if run and page not in (None, "", "MainMenu", "NewRun", "Shutdown", "EndRunVictory", "EndRunDefeat"):
+            return state
+        if time.time() - said > 20:
+            said = time.time()
+            driver._write_highlight(status="等待你开局（军师模式不会自己点菜单）...", ttl_ms=60000)
+            print(f"[wait-run] page {page}: waiting for a run to start", flush=True)
+        time.sleep(2)
+
+
+def _replace(tmp, path):
+    """os.replace with a few retries: on Windows a reader holding the file makes the rename fail briefly."""
+    for attempt in range(8):
+        try:
+            os.replace(tmp, path)
+            return True
+        except PermissionError:
+            time.sleep(0.05)
+        except OSError:
+            return False
+    return False
+
+
+class _LogTee:
+    """Duplicate stdout into a file (--log): the plugin's autostart runs the driver without a console window."""
+
+    def __init__(self, stream, path):
+        self.stream = stream
+        self.file = open(path, "a", encoding="utf-8", buffering=1)
+
+    def write(self, data):
+        try:
+            self.file.write(data)
+        except Exception:
+            pass
+        if self.stream is not None:
+            try:
+                return self.stream.write(data)
+            except Exception:
+                pass
+        return len(data)
+
+    def flush(self):
+        for s in (self.file, self.stream):
+            try:
+                if s is not None:
+                    s.flush()
+            except Exception:
+                pass
+
+    def isatty(self):
+        return False
+
+
 class Driver:
     def __init__(self, args, db=None, digest=TRAINED_GAMEDATA):
         self.args = args
@@ -219,6 +347,8 @@ class Driver:
         self.bot = autoplay.Bot(seed=args.seed, explore=0)
         self.br = self.bot.br
         self.bridge = live.Bridge(hero="Vanessa", db=db)
+        # English bridge labels -> Chinese for the HUD window (names from the game's own zh-CN table).
+        self.zh = zh_display.Translator(db if db and os.path.exists(db) else live.VOCAB_DB)
         self.gamedata = digest
         self.policy = live.Champion(self.bridge.header)
         trial_path = os.path.join(live.CACHE, "model", "trial")
@@ -331,7 +461,7 @@ class Driver:
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"mode": mode, "updated_ms": int(time.time() * 1000), "source": "driver"}, f)
-            os.replace(tmp, path)
+            _replace(tmp, path)
             self._mode_mtime = os.path.getmtime(path)
             self._cached_mode = mode
         except OSError:
@@ -366,8 +496,8 @@ class Driver:
             pass
 
     def _write_highlight(self, option=None, prob=None, ttl_ms=10000, top=None, phase=None,
-                         value=None, status=None, sell_target=None):
-        """Write bazaar_state/highlight.json for StateDumpPlugin's golden card/button glow and AiHud overlay."""
+                         value=None, status=None, sell_target=None, layout=None):
+        """Write bazaar_state/highlight.json for the HUD window (python/hud/hud_window.py); labels shown in Chinese."""
         op = option.get("op") if option else None
         card_id = option.get("id") if option else None
         button = None
@@ -376,7 +506,7 @@ class Driver:
                 button = "Reroll"
             elif op == "exit":
                 button = "Exit"
-        label = (option.get("label") or op or "") if option else ""
+        label = self.zh.label((option.get("label") or op or "") if option else "")
         if label and prob is not None and prob >= 0:
             label = f"{label} ({prob * 100:.0f}%)"
         payload = {
@@ -390,15 +520,17 @@ class Driver:
             "model": self.model_tag,
             "status": status,
             "value": round(float(value), 2) if value is not None else None,
-            "sell_target": sell_target,
-            "top": top or [],
+            "sell_target": self.zh.label(sell_target) if sell_target else None,
+            "top": [{"label": self.zh.label(r.get("label")), "prob": r.get("prob", 0.0), "chosen": bool(r.get("chosen"))}
+                    for r in (top or [])],
+            "layout": [str(line) for line in (layout or [])],
         }
         path = os.path.join(self.br.dir, "highlight.json")
         tmp = path + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False)
-            os.replace(tmp, path)
+            _replace(tmp, path)
         except OSError:
             pass
 
@@ -426,12 +558,21 @@ class Driver:
 
     # --- safety --------------------------------------------------------------------------
     def check(self, s):
+        """True when the policy can play this run (Vanessa, the mode it enforces).
+
+        In hint mode (advisor / the autostart's --wait-run / dry-run) a run it cannot play is not an error:
+        it returns False and the HUD says why, so switching to a Vanessa run just works. Auto mode still
+        refuses, before it could send a single command."""
         hero = (s.get("player") or {}).get("hero")
         actual_mode = autoplay.play_mode(self.br.dir, s)
-        if actual_mode != self.want_mode:
+        hint = bool(self.args.advisor or self.args.wait_run or self.args.dry_run)
+        if actual_mode != self.want_mode and not hint:
             raise SystemExit(f"refusing: this run is {actual_mode}, expected {self.want_mode}")
         if hero != "Vanessa":
-            raise SystemExit(f"refusing: the hero is {hero}; the policy is Vanessa's")
+            if not hint:
+                raise SystemExit(f"refusing: the hero is {hero}; the policy is Vanessa's")
+            return False
+        return True
 
     # --- commands ------------------------------------------------------------------------
     def execute(self, commands, reason):
@@ -468,6 +609,71 @@ class Driver:
             sent = self.execute(answer["commands"], "layout")
             self.log({"kind": "layout", "commands": sent, "notes": answer["notes"]})
 
+    def _layout_lines(self, s, commands):
+        """The bridge's move/sell commands -> the board they lead to, as lines for the HUD's 摆盘 block.
+
+        The commands are the simulator's executable sequence (temporary parking included), so they are
+        applied in order; shown are the sales and each card's final place, for the cards that move."""
+        cards, now = {}, {}
+        for c in s.get("cards") or []:
+            if c.get("owner") != "player":
+                continue
+            cards[c.get("id")] = c
+            sock = c.get("socket") or ""
+            at = int(sock[7:]) if sock.startswith("Socket_") and sock[7:].isdigit() else None
+            now[c.get("id")] = [c.get("section"), at]
+        start = {cid: tuple(v) for cid, v in now.items()}
+        sold = []
+        for cmd in commands or []:
+            op, cid = cmd.get("op"), cmd.get("id")
+            if cid not in cards:
+                continue
+            if op == "sell":
+                sold.append(cid)
+                now.pop(cid, None)
+            elif op == "move":
+                sockets = cmd.get("sockets") or []
+                now[cid] = [cmd.get("section"), sockets[0] if sockets else None]
+        lines = [f"卖「{self.zh.name((cards.get(cid) or {}).get('name') or '?')}」腾位置" for cid in sold]
+        hand = sorted(((v[1], cid) for cid, v in now.items()
+                       if v[0] == "Hand" and v[1] is not None and (v[0], v[1]) != start.get(cid)),
+                      key=lambda t: (t[0], t[1]))
+        for at, cid in hand:
+            card = cards.get(cid) or {}
+            name = self.zh.name(card.get("name") or "?")
+            size = SIZE_CELLS.get(card.get("size"), 1)
+            where = f"左起第{at + 1}格" if size <= 1 else f"左起第{at + 1}-{at + size}格"
+            lines.append(f"{name} → {where}")
+        for cid, v in now.items():
+            if v[0] == "Stash" and (v[0], v[1]) != start.get(cid):
+                lines.append(f"{self.zh.name((cards.get(cid) or {}).get('name') or '?')} → 背包")
+        return lines
+
+    def _advisor_layout(self, s, prefight=False, pvp=False):
+        """Advisor hint: the moves Arrange() (or BeforeFight before a fight) would make on this board.
+
+        Cached per board layout / level, so an unchanged board costs a single bridge round-trip; [] when
+        the board is already in the suggested order."""
+        cards = [(c.get("id"), c.get("section"), c.get("socket"))
+                 for c in (s.get("cards") or []) if c.get("owner") == "player"]
+        key = (prefight, pvp, tuple(sorted(str(x) for x in cards)),
+               ((s.get("player") or {}).get("attributes") or {}).get("Level"))
+        if key == getattr(self, "_layout_key", None):
+            return self._layout_hint
+        self._layout_key, self._layout_hint = key, []
+        try:
+            if prefight:
+                answer = self.bridge.ask("prefight", s, self.memory, pvp=pvp)
+            else:
+                answer = self.bridge.ask("layout", s, self.memory)
+        except (RuntimeError, OSError, ValueError) as exc:
+            print(f"[layout] hint failed: {exc}", flush=True)
+            return []
+        if answer.get("memory") is not None and (prefight or answer.get("commands")):
+            self.memory = answer["memory"]
+        self._layout_hint = self._layout_lines(s, answer.get("commands") or [])
+        return self._layout_hint
+
     # --- one page ------------------------------------------------------------------------
     def step(self):
         mode = self._live_mode()
@@ -480,10 +686,15 @@ class Driver:
         if not advising:
             # Decide on the page once the client has settled (shorter hold in fast mode; avoids acting mid-animation).
             self.pacer.wait_still(hold=0.3 if self.pacer.pace == "human" else 0.15)
-        s = self.br.state()
+        try:
+            s = self.br.state()
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"[state] could not read the snapshot, retrying: {exc}", flush=True)
+            time.sleep(0.5)
+            return "wait"
         page = (s.get("state") or {}).get("name")
         run = s.get("run") or {}
-        phase_str = f"D{run.get('day')}·H{run.get('hour')} {page or ''}".strip()
+        phase_str = self.zh.phase(run.get("day"), run.get("hour"), page or "")
         if page in END:
             self._track_pvp_delta(s)
             self._write_highlight(phase=phase_str, status="本局已结束", ttl_ms=15000)
@@ -502,7 +713,12 @@ class Driver:
                 return "idle"
             self._write_highlight(phase=phase_str, status="战斗中...", ttl_ms=15000)
             return "ok" if self.bot.leave_fight(s) else "stuck"
-        self.check(s)
+        if not self.check(s):
+            hero = (s.get("player") or {}).get("hero")
+            self._write_highlight(phase=phase_str, ttl_ms=15000,
+                                  status=f"当前英雄 {hero} 暂不支持（模型仅 Vanessa）· 请开/继续一局 Vanessa")
+            time.sleep(2)
+            return "idle"
         self.last_state = s
         if self.pending_take_over:
             self.pending_take_over = False
@@ -533,11 +749,17 @@ class Driver:
                         st_scores = [float(st_p[o["record_index"]]) if o["record_index"] >= 0 else -1.0 for o in st_opts]
                         st_idx = max(range(len(st_opts)), key=lambda i: st_scores[i])
                         sell_hint = f"{st_opts[st_idx]['label']} ({st_scores[st_idx] * 100:.0f}%)"
-                top_rows = [{"label": options[i]["label"], "prob": round(max(0.0, scores[i]), 4), "chosen": i == index} for i in top]
+                top_rows = [{"label": self.zh.label(options[i]["label"]), "prob": round(max(0.0, scores[i]), 4),
+                             "chosen": i == index} for i in top]
+                # 摆盘提示: before a fight the BeforeFight layout (Rebalance + Arrange), otherwise Arrange's board.
+                is_fight_pick = kind == "monster" or options[index].get("kind") == "monster"
+                layout_hint = self._advisor_layout(s, prefight=is_fight_pick)
                 self._write_highlight(options[index], prob=scores[index], ttl_ms=60000, top=top_rows,
-                                      phase=phase_str, value=value, status="推荐动作", sell_target=sell_hint)
+                                      phase=phase_str, value=value, status="推荐动作", sell_target=sell_hint,
+                                      layout=layout_hint)
                 self.log({**base, "options": [o["label"] for o in options], "chosen": options[index]["label"],
-                          "top3": [(options[i]["label"], round(scores[i], 4)) for i in top], "value": round(value, 3)})
+                          "top3": [(options[i]["label"], round(scores[i], 4)) for i in top], "value": round(value, 3),
+                          "layout": layout_hint})
                 return "ok"
             # Anti-loop guard: if a prior choice from this exact zero-progress state already returned here
             # (e.g. Likit Test New Treats <-> Nevermind at 0 gold, or Jules' Cafe submenus), skip already-tried
@@ -575,7 +797,8 @@ class Driver:
             if index != ranked[0]:
                 skipped = [options[i]["label"] for i in ranked if options[i]["label"] in tried]
                 loop_notes.append(f"loop_avoided: skipped {skipped}, chose {options[index]['label']}")
-            top_rows = [{"label": options[i]["label"], "prob": round(max(0.0, scores[i]), 4), "chosen": i == index} for i in top]
+            top_rows = [{"label": self.zh.label(options[i]["label"]), "prob": round(max(0.0, scores[i]), 4),
+                         "chosen": i == index} for i in top]
             sell_hint = None
             self._write_highlight(options[index], prob=scores[index], ttl_ms=10000, top=top_rows,
                                   phase=phase_str, value=value, status="自动执行")
@@ -635,7 +858,9 @@ class Driver:
             return "ok"
         if kind in ("pvp", "fight"):
             if advising:
-                self._write_highlight(phase=phase_str, status="准备进入战斗 (请点击开打)", ttl_ms=30000)
+                layout_hint = self._advisor_layout(s, prefight=True, pvp=kind == "pvp")
+                status = "准备进入战斗：先按摆盘摆好，再点击开打" if layout_hint else "准备进入战斗 (请点击开打)"
+                self._write_highlight(phase=phase_str, status=status, ttl_ms=30000, layout=layout_hint)
                 return "idle"
             pre = self.bridge.ask("prefight", s, self.memory, pvp=kind == "pvp")
             self.memory = pre["memory"]
@@ -680,8 +905,11 @@ class Driver:
             lineup = snapshot_lineup(self.last_state)
         finished_at = time.time()
         recording = None
-        if not self.args.dry_run:
-            # Through the end screens to the menu, then save states/actions/messages/results/toasts (and video if enabled).
+        if not self.args.dry_run and self._live_mode() == "auto":
+            # Auto mode only: click through the end screens to the menu, then archive the session's files
+            # (states/actions/messages/results/toasts, video) into the recordings folder. In advisor mode the
+            # player is at the screen: nothing is clicked and the live files stay where the game writes them
+            # (moving them away under a running game broke the commands/state the driver reads next).
             import game  # noqa: PLC0415 - tools/bazaar_plugin
             autoplay.wait_for_menu(self.bot)
             before = set(os.listdir(game.RECORDINGS)) if os.path.isdir(game.RECORDINGS) else set()
@@ -756,7 +984,7 @@ def main():
     parser.add_argument("--steps", type=int, default=3000, help="pages per run at most")
     parser.add_argument("--seed", type=int, default=1, help="the bridge's seed (target board, sparring partners)")
     parser.add_argument("--take-over", action="store_true", help="play on a run that is already going")
-    parser.add_argument("--advisor", action="store_true", help="start in advisor (highlight-only) mode; can switch to auto/off live in the in-game HUD")
+    parser.add_argument("--advisor", action="store_true", help="start in advisor (hint-only) mode; can switch to auto/off live in the HUD window")
     parser.add_argument("--dry-run", action="store_true", help="strict read-only: decide and highlight, never send commands")
     parser.add_argument("--pace", choices=("human", "fast"), default="human",
                         help="human (default): wait for the screen to be still, think 1-3 s before a decision (up to 4 s on "
@@ -765,21 +993,41 @@ def main():
                              "hold and 1 s between commands")
     parser.add_argument("--no-video", action="store_true",
                         help="do not create video.flag (skip MP4 screen recording; all JSONL states/actions/messages/decisions and summaries are still saved)")
+    parser.add_argument("--hud", choices=("none", "window"), default="window",
+                        help="window (default): show the HUD (top-3 recommendations, Off/Advisor/Auto) in its own "
+                             "always-on-top OS window (python/hud/hud_window.py); the plugin draws nothing inside the "
+                             "game. none: no window (recommendations still go to highlight.json and the run logs)")
     parser.add_argument("--sim-gamedata", choices=("client", "trained"), default="client",
                         help="the simulator's GameData: the client's current one (default) or the trained 19.2")
+    parser.add_argument("--wait-run", action="store_true",
+                        help="do not start a run yourself: wait at the menu until you have one going (nothing is "
+                             "clicked); used by the plugin's autostart, the game's own menu stays untouched")
+    parser.add_argument("--log", default=None, help="append this process's stdout to this file as well")
     parser.add_argument("--replay", help="offline: a recording folder (or states.jsonl); print the commands it would send")
     parser.add_argument("--limit", type=int, default=0, help="with --replay: stop after this many decision points")
     args = parser.parse_args()
+    if args.log:
+        sys.stdout = _LogTee(sys.stdout, args.log)
+        sys.stderr = _LogTee(sys.stderr, args.log)
 
     db, digest = sim_gamedata(args.sim_gamedata)
     if args.replay:
         return replay(args, db)
-    driver = Driver(args, db, digest)
-    initial_mode = "advisor" if (args.dry_run or args.advisor) else "auto"
-    flag_names = ("autoplay.flag", "no_video.flag") if args.no_video else ("autoplay.flag", "video.flag")
-    flags = [os.path.join(driver.br.dir, name) for name in flag_names]
-    video_flag = os.path.join(driver.br.dir, "video.flag")
+    state_dir = autoplay.bazaar_ctl.STATE_DIR
+    stop_lock, lock_path = start_heartbeat(state_dir)
+    if stop_lock is None:
+        print("another AlphaBazaar driver is already running (driver.lock is fresh); exiting", flush=True)
+        return
+    hud = None
+    driver = None
+    flags = []
     try:
+        hud = spawn_hud_window(state_dir) if args.hud == "window" else None
+        driver = Driver(args, db, digest)
+        initial_mode = "advisor" if (args.dry_run or args.advisor) else "auto"
+        flag_names = ("autoplay.flag", "no_video.flag") if args.no_video else ("autoplay.flag", "video.flag")
+        flags = [os.path.join(driver.br.dir, name) for name in flag_names]
+        video_flag = os.path.join(driver.br.dir, "video.flag")
         state = driver.br.state() if os.path.exists(os.path.join(driver.br.dir, "state.json")) else {}
         page = (state.get("state") or {}).get("name")
         labels = [] if (args.dry_run or args.advisor) else [r["text"] for r in driver.br.ui() if r["clickable"]]
@@ -805,6 +1053,14 @@ def main():
             driver.reset_run_tracking()
             if going and index == 0:
                 driver.pending_take_over = True  # restored at the first page of the run (after Resume, if any)
+            elif args.wait_run:
+                if args.dry_run:
+                    raise SystemExit("dry run: no run going to watch")
+                print("[wait-run] waiting for you to start a run (nothing is clicked)", flush=True)
+                wait_for_run(driver)
+                driver.pending_take_over = True
+                driver.memory = {"seed": args.seed * 1000 + index}
+                driver.run_key = time.strftime("%Y%m%d_%H%M%S")
             else:
                 if args.dry_run:
                     raise SystemExit("dry run: no run going to watch")
@@ -814,18 +1070,36 @@ def main():
                 driver.run_key = time.strftime("%Y%m%d_%H%M%S")
             driver.play_run(args.steps)
     except SystemExit as stop:
-        driver.leave_note("exit.json", reason=str(stop.code))
+        if driver is not None:
+            driver.leave_note("exit.json", reason=str(stop.code))
         raise
     except BaseException:
         # A bridge crash, an unexpected page, a KeyError: stop sending, keep what is needed to resume (--take-over).
+        if driver is None:
+            raise
         path = driver.leave_note("crash.json", reason="exception", traceback=traceback.format_exc())
         raise SystemExit(f"stopped on an exception; nothing more was sent. Details in {path}; resume with --take-over")
     finally:
-        driver._clear_highlight()
-        for flag in flags:
-            if os.path.exists(flag):
-                os.remove(flag)
-        driver.bridge.close()
+        if driver is not None:
+            driver._clear_highlight()
+            for flag in flags:
+                if os.path.exists(flag):
+                    os.remove(flag)
+            driver.bridge.close()
+        stop_lock.set()
+        try:
+            os.remove(lock_path)
+        except OSError:
+            pass
+        if hud is not None:
+            try:
+                hud.terminate()
+                hud.wait(timeout=5)
+            except Exception:
+                try:
+                    hud.kill()
+                except Exception:
+                    pass
 
 
 def replay(args, db):

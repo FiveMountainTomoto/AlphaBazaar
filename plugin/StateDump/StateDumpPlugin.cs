@@ -71,6 +71,7 @@ public sealed class StateDumpPlugin : BaseUnityPlugin
         Helpers.StartToasts();
         StartCoroutine(Video.Loop());
         Log.LogInfo($"writing run state to {OutDir}");
+        AutoStart.Begin();
     }
 
     private void OnApplicationQuit()
@@ -85,7 +86,6 @@ public sealed class StateDumpPlugin : BaseUnityPlugin
 
     private void Update()
     {
-        Dump.Guard("ai_hud", AiHud.Update);
         var now = UnityEngine.Time.unscaledTime;
         if (now >= _nextCommand)
         {
@@ -103,6 +103,110 @@ public sealed class StateDumpPlugin : BaseUnityPlugin
             Capture.Poll(this);
         }
     }
+}
+
+/// <summary>
+/// Optional autostart (BepInEx/plugins/BazaarStateDump/autostart.json, written by scripts/setup_windows.ps1):
+/// once the game has written its first snapshot this starts the Python driver (python/live_rl/drive.py),
+/// which opens the HUD window — starting the game is then all it takes. The driver waits at the menu until
+/// a run is going (--wait-run), so nothing in the game is clicked for you. A fresh driver.lock in the state
+/// folder (a driver already running, started here or by hand) stops a second one. Delete autostart.json to
+/// switch this off.
+/// </summary>
+internal static class AutoStart
+{
+    private static DateTime _lastLaunch = DateTime.MinValue;
+
+    internal static void Begin()
+    {
+        try
+        {
+            var config = ConfigPath;
+            if (!File.Exists(config)) return;
+            var startedUtc = DateTime.UtcNow;
+            var stateFile = Path.Combine(StateDumpPlugin.OutDir, "state.json");
+            new Thread(() => Watch(config, startedUtc, stateFile)) { IsBackground = true, Name = "AlphaBazaarAutoStart" }.Start();
+        }
+        catch (Exception e)
+        {
+            StateDumpPlugin.Log.LogWarning($"autostart: {e.Message}");
+        }
+    }
+
+    private static string ConfigPath
+    {
+        get
+        {
+            var dir = Path.GetDirectoryName(typeof(StateDumpPlugin).Assembly.Location);
+            if (string.IsNullOrEmpty(dir)) dir = Path.Combine(Paths.BepInExRootPath, "plugins", "BazaarStateDump");
+            return Path.Combine(dir, "autostart.json");
+        }
+    }
+
+    private static void Watch(string config, DateTime startedUtc, string stateFile)
+    {
+        // 1. wait for the game to be up far enough to write this session's first snapshot
+        while (true)
+        {
+            Thread.Sleep(1000);
+            try
+            {
+                var state = new FileInfo(stateFile);
+                if (state.Exists && state.LastWriteTimeUtc >= startedUtc.AddSeconds(-2)) break;
+            }
+            catch (Exception) { /* next second */ }
+        }
+        // 2. keep one driver alive for the whole session: the driver refreshes driver.lock every 2 s; when
+        //    the lock is missing or stale (driver exited: unsupported hero, crash, ...) start it again,
+        //    at most once per 30 s. Delete autostart.json to switch all of this off.
+        while (true)
+        {
+            try
+            {
+                var lockFile = new FileInfo(Path.Combine(StateDumpPlugin.OutDir, "driver.lock"));
+                var running = lockFile.Exists && (DateTime.UtcNow - lockFile.LastWriteTimeUtc).TotalSeconds < 20;
+                if (!running && (DateTime.UtcNow - _lastLaunch).TotalSeconds >= 30)
+                {
+                    _lastLaunch = DateTime.UtcNow;
+                    Launch(config);
+                }
+            }
+            catch (Exception e)
+            {
+                _lastLaunch = DateTime.UtcNow;  // back off before trying again
+                StateDumpPlugin.Log.LogWarning($"autostart: {e.Message}");
+            }
+            Thread.Sleep(5000);
+        }
+    }
+
+    private static void Launch(string config)
+    {
+        var cfg = JObject.Parse(File.ReadAllText(config));
+        var exe = (string?)cfg["python"];
+        var script = (string?)cfg["script"];
+        if (string.IsNullOrEmpty(exe) || !File.Exists(exe) || string.IsNullOrEmpty(script) || !File.Exists(script))
+            throw new InvalidOperationException($"python/script not found: {exe}, {script}");
+        // The child inherits the game's environment: set the driver's variables here rather than per process.
+        if (cfg["env"] is JObject env)
+            foreach (var p in env.Properties())
+                Environment.SetEnvironmentVariable(p.Name, (string?)p.Value ?? "");
+        var argv = new List<string> { script };
+        if (cfg["args"] is JArray list) argv.AddRange(list.Select(a => (string?)a ?? ""));
+        if ((string?)cfg["log"] is { Length: > 0 } log) { argv.Add("--log"); argv.Add(log); }
+        var psi = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = (string?)cfg["cwd"] ?? Path.GetDirectoryName(script)!,
+            Arguments = string.Join(" ", argv.Select(Quote)),
+        };
+        var process = Process.Start(psi);
+        StateDumpPlugin.Log.LogInfo($"autostart: driver started (pid {process?.Id}): {exe} {psi.Arguments}");
+    }
+
+    private static string Quote(string arg) =>
+        arg.Length > 0 && arg.IndexOfAny(new[] { ' ', '\t', '"' }) < 0 ? arg : "\"" + arg.Replace("\"", "\\\"") + "\"";
 }
 
 [HarmonyPatch]
@@ -258,12 +362,6 @@ internal static class Visuals
     {
         if (!PointerOff || raycastResults.Count == 0)
             return;
-        // Always let clicks/drags on our own Bazaar AI HUD pass through even while Autoplay is active.
-        if (raycastResults.Any(r => r.gameObject != null && r.gameObject.transform.root.name == "BazaarAi_HudCanvas"))
-        {
-            raycastResults.RemoveAll(r => r.gameObject == null || r.gameObject.transform.root.name != "BazaarAi_HudCanvas");
-            return;
-        }
         var over = raycastResults.Select(r => r.gameObject).FirstOrDefault(g => g != null);
         var name = over == null ? null : over.name;
         if (name != _pointerOver)
@@ -1321,846 +1419,6 @@ internal static class Actions
             ["hour"] = run?.Hour,
             ["gold"] = run?.Player?.Attributes != null && run.Player.Attributes.TryGetValue(EPlayerAttributeType.Gold, out var gold) ? gold : null,
         };
-    }
-}
-
-/// <summary>
-/// Decision state reader (`bazaar_state/highlight.json`) + screen-space target locator for cards and buttons.
-/// Rendered on a crisp UGUI + TextMeshPro SDF ScreenSpaceOverlay Canvas by AiHud (Unity 6 URP compatible).
-/// </summary>
-internal static class Highlight
-{
-    internal sealed class Candidate
-    {
-        public string Label = "";
-        public float Prob;
-        public bool Chosen;
-    }
-
-    private static DateTime _lastWrite;
-    internal static long TimestampMs, TtlMs = 8000;
-    internal static string? CardId, Button, Label, Phase, Model, Status, SellTarget;
-    internal static float? Value;
-    internal static List<Candidate> Top = new();
-
-    internal static void PollFile()
-    {
-        var path = Path.Combine(StateDumpPlugin.OutDir, "highlight.json");
-        if (!File.Exists(path))
-        {
-            CardId = Button = Label = Phase = Status = SellTarget = null;
-            Value = null;
-            Top.Clear();
-            return;
-        }
-        var wt = File.GetLastWriteTimeUtc(path);
-        if (wt == _lastWrite) return;
-        _lastWrite = wt;
-        try
-        {
-            var o = JObject.Parse(File.ReadAllText(path));
-            TimestampMs = (long?)o["t"] ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            TtlMs = (long?)o["ttl_ms"] ?? 8000;
-            CardId = (string?)o["card_id"];
-            Button = (string?)o["button"];
-            Label = (string?)o["label"];
-            Phase = (string?)o["phase"];
-            Model = (string?)o["model"] ?? Model;
-            Status = (string?)o["status"];
-            SellTarget = (string?)o["sell_target"];
-            Value = (float?)o["value"];
-            Top.Clear();
-            if (o["top"] is JArray arr)
-            {
-                foreach (var item in arr)
-                {
-                    if (item is not JObject jo) continue;
-                    Top.Add(new Candidate
-                    {
-                        Label = (string?)jo["label"] ?? "",
-                        Prob = (float?)jo["prob"] ?? 0f,
-                        Chosen = (bool?)jo["chosen"] ?? false,
-                    });
-                }
-            }
-        }
-        catch (Exception)
-        {
-            // Ignore transient mid-write read; next frame will retry.
-        }
-    }
-
-    internal static bool IsFresh()
-    {
-        if (TimestampMs <= 0) return false;
-        var age = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - TimestampMs;
-        return age >= -1000 && age <= TtlMs;
-    }
-
-    /// <summary>Returns screen-space bottom-left Rect (x, y, w, h) matching Unity ScreenSpaceOverlay coordinates.</summary>
-    internal static UnityEngine.Rect? TargetScreenRect()
-    {
-        if (!string.IsNullOrEmpty(CardId))
-        {
-            var r = CardScreenRect(CardId!);
-            if (r != null) return r;
-        }
-        if (!string.IsNullOrEmpty(Button))
-            return ButtonScreenRect(Button!);
-        return null;
-    }
-
-    private static UnityEngine.Rect? CardScreenRect(string cardId)
-    {
-        var (w, h) = (UnityEngine.Screen.width, UnityEngine.Screen.height);
-        foreach (var controller in UnityEngine.Object.FindObjectsByType<CardController>(UnityEngine.FindObjectsSortMode.None))
-        {
-            if (!controller.isActiveAndEnabled || controller.CardData == null) continue;
-            if (!string.Equals(controller.CardData.InstanceId.ToString(), cardId, StringComparison.Ordinal)) continue;
-            var box = controller.BoxCollider ?? controller.GetComponentInChildren<UnityEngine.BoxCollider>(true);
-            UnityEngine.Camera? cam = null;
-            foreach (var c in UnityEngine.Camera.allCameras)
-                if (c.isActiveAndEnabled && (c.cullingMask & (1 << controller.gameObject.layer)) != 0 && (cam == null || c.depth > cam.depth))
-                    cam = c;
-            cam ??= UnityEngine.Camera.main;
-            if (box == null || cam == null) continue;
-            float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
-            var half = box.size * 0.5f;
-            var behind = false;
-            for (var corner = 0; corner < 8; corner++)
-            {
-                var local = box.center + new UnityEngine.Vector3(
-                    (corner & 1) == 0 ? -half.x : half.x, (corner & 2) == 0 ? -half.y : half.y, (corner & 4) == 0 ? -half.z : half.z);
-                var pt = cam.WorldToScreenPoint(box.transform.TransformPoint(local));
-                if (pt.z <= 0) { behind = true; break; }
-                x0 = Math.Min(x0, pt.x); y0 = Math.Min(y0, pt.y);
-                x1 = Math.Max(x1, pt.x); y1 = Math.Max(y1, pt.y);
-            }
-            if (behind || x1 - x0 < 8 || y1 - y0 < 8) continue;
-            var rx = Math.Max(0f, x0);
-            var ry = Math.Max(0f, y0);
-            return new UnityEngine.Rect(rx, ry, Math.Min(w, x1) - rx, Math.Min(h, y1) - ry);
-        }
-        return null;
-    }
-
-    private static UnityEngine.Rect? ButtonScreenRect(string buttonKey)
-    {
-        var (w, h) = (UnityEngine.Screen.width, UnityEngine.Screen.height);
-        var aliases = buttonKey.ToLowerInvariant() switch
-        {
-            "exit" or "leave" or "pass" => new[] { "exit", "leave", "continue", "skip", "done" },
-            "reroll" => new[] { "reroll", "refresh" },
-            _ => new[] { buttonKey.ToLowerInvariant() },
-        };
-        foreach (var label in UnityEngine.Object.FindObjectsByType<TMPro.TMP_Text>(UnityEngine.FindObjectsSortMode.None))
-        {
-            if (!label.isActiveAndEnabled) continue;
-            if (label.transform.root.name == "BazaarAi_HudCanvas") continue;
-            var text = (label.text ?? "").Trim().ToLowerInvariant();
-            var handler = UnityEngine.EventSystems.ExecuteEvents.GetEventHandler<UnityEngine.EventSystems.IPointerClickHandler>(label.gameObject);
-            if (handler == null) continue;
-            var hname = handler.name.ToLowerInvariant();
-            if (!aliases.Any(a => text == a || text.Contains(a) || hname.Contains(a))) continue;
-            var rt = handler.GetComponent<UnityEngine.RectTransform>() ?? label.rectTransform;
-            if (rt == null) continue;
-            var corners = new UnityEngine.Vector3[4];
-            rt.GetWorldCorners(corners);
-            var canvas = rt.GetComponentInParent<UnityEngine.Canvas>();
-            var cam = canvas != null && canvas.renderMode != UnityEngine.RenderMode.ScreenSpaceOverlay ? canvas.worldCamera : null;
-            float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
-            foreach (var c in corners)
-            {
-                var pt = UnityEngine.RectTransformUtility.WorldToScreenPoint(cam, c);
-                x0 = Math.Min(x0, pt.x); y0 = Math.Min(y0, pt.y);
-                x1 = Math.Max(x1, pt.x); y1 = Math.Max(y1, pt.y);
-            }
-            if (x1 - x0 < 12 || y1 - y0 < 12) continue;
-            var rx = Math.Max(0f, x0);
-            var ry = Math.Max(0f, y0);
-            return new UnityEngine.Rect(rx, ry, Math.Min(w, x1) - rx, Math.Min(h, y1) - ry);
-        }
-        return null;
-    }
-}
-
-/// <summary>Drag handle component for the Bazaar AI floating HUD header bar.</summary>
-internal sealed class HudDragHandle : UnityEngine.MonoBehaviour,
-    UnityEngine.EventSystems.IPointerDownHandler, UnityEngine.EventSystems.IDragHandler
-{
-    public UnityEngine.RectTransform? Target;
-    private UnityEngine.Vector2 _offset;
-
-    public void OnPointerDown(UnityEngine.EventSystems.PointerEventData e)
-    {
-        if (Target == null) return;
-        _offset = Target.anchoredPosition - e.position;
-    }
-
-    public void OnDrag(UnityEngine.EventSystems.PointerEventData e)
-    {
-        if (Target == null) return;
-        var pos = e.position + _offset;
-        var w = Target.sizeDelta.x;
-        var h = Target.sizeDelta.y;
-        pos.x = UnityEngine.Mathf.Clamp(pos.x, 8f, Math.Max(8f, UnityEngine.Screen.width - w - 8f));
-        pos.y = UnityEngine.Mathf.Clamp(pos.y, -Math.Max(8f, UnityEngine.Screen.height - h - 8f), -8f);
-        Target.anchoredPosition = pos;
-    }
-}
-
-/// <summary>
-/// Dark-gold crisp UGUI + TextMeshPro SDF floating HUD + radiant 9-slice golden card/button glow.
-/// Renders on a ScreenSpaceOverlay Canvas ("BazaarAi_HudCanvas") so text is razor-sharp in Unity 6 URP
-/// and automatically captured cleanly in GPU-readback videos.
-/// </summary>
-internal static class AiHud
-{
-    internal static string Mode = "advisor"; // "off" | "advisor" | "auto"
-    private static DateTime _modeLastWrite;
-    private static bool _modeInitialized;
-    private static bool _collapsed;
-    private static float _nextTargetScan;
-    private static UnityEngine.Rect? _cachedTargetRect;
-
-    private static UnityEngine.GameObject? _rootGo;
-    private static TMPro.TMP_FontAsset? _font;
-    private static UnityEngine.Sprite? _whiteSprite, _glowSprite, _cardRimSprite;
-
-    // Golden glow elements (behind HUD)
-    private static UnityEngine.GameObject? _glowRoot;
-    private static UnityEngine.RectTransform? _bloomRt, _haloRt, _rimRt, _washRt, _badgeRt;
-    private static UnityEngine.UI.Image? _bloomImg, _haloImg, _rimImg, _washImg;
-    private static TMPro.TextMeshProUGUI? _badgeTxt;
-
-    // Floating HUD panel elements
-    private static UnityEngine.RectTransform? _panelRt;
-    private static UnityEngine.UI.Image? _panelBorderImg, _topAccentImg;
-    private static TMPro.TextMeshProUGUI? _titleTxt, _collapseTxt, _phaseTxt, _valTxt, _sellTxt, _footerTxt;
-    private static UnityEngine.GameObject? _bodyGo, _sellGo;
-    private static readonly UnityEngine.UI.Image[] _modeBg = new UnityEngine.UI.Image[3];
-    private static readonly UnityEngine.UI.Outline[] _modeOutline = new UnityEngine.UI.Outline[3];
-    private static readonly TMPro.TextMeshProUGUI[] _modeTxt = new TMPro.TextMeshProUGUI[3];
-    private static readonly UnityEngine.GameObject[] _rowGo = new UnityEngine.GameObject[3];
-    private static readonly UnityEngine.UI.Image[] _rowFill = new UnityEngine.UI.Image[3];
-    private static readonly UnityEngine.UI.Image[] _rowStrip = new UnityEngine.UI.Image[3];
-    private static readonly TMPro.TextMeshProUGUI[] _rowLbl = new TMPro.TextMeshProUGUI[3];
-    private static readonly TMPro.TextMeshProUGUI[] _rowPct = new TMPro.TextMeshProUGUI[3];
-
-    private static string ModeFile => Path.Combine(StateDumpPlugin.OutDir, "ai_mode.json");
-    private static float UiScale => UnityEngine.Mathf.Clamp(UnityEngine.Screen.height / 1080f, 0.85f, 1.40f);
-
-    private static void PollMode()
-    {
-        var path = ModeFile;
-        if (!File.Exists(path))
-        {
-            if (!_modeInitialized)
-            {
-                Mode = Autoplay.On ? "auto" : "advisor";
-                _modeInitialized = true;
-            }
-            return;
-        }
-        var wt = File.GetLastWriteTimeUtc(path);
-        if (wt == _modeLastWrite) return;
-        _modeLastWrite = wt;
-        _modeInitialized = true;
-        try
-        {
-            var m = ((string?)JObject.Parse(File.ReadAllText(path))["mode"] ?? "").Trim().ToLowerInvariant();
-            if (m is "off" or "advisor" or "auto")
-                Mode = m;
-        }
-        catch (Exception) { /* retry next frame */ }
-    }
-
-    internal static void SetMode(string next)
-    {
-        if (next is not ("off" or "advisor" or "auto")) return;
-        Mode = next;
-        _modeInitialized = true;
-        try
-        {
-            var payload = JsonConvert.SerializeObject(new
-            {
-                mode = next,
-                updated_ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                source = "hud",
-            });
-            var tmp = ModeFile + ".tmp";
-            File.WriteAllText(tmp, payload);
-            if (File.Exists(ModeFile)) File.Delete(ModeFile);
-            File.Move(tmp, ModeFile);
-            _modeLastWrite = File.GetLastWriteTimeUtc(ModeFile);
-
-            var autoFlag = Path.Combine(StateDumpPlugin.OutDir, "autoplay.flag");
-            if (next == "auto")
-            {
-                if (!File.Exists(autoFlag)) File.WriteAllText(autoFlag, "");
-            }
-            else
-            {
-                if (File.Exists(autoFlag)) File.Delete(autoFlag);
-            }
-            Autoplay.Refresh();
-        }
-        catch (Exception e)
-        {
-            StateDumpPlugin.Log.LogWarning($"AiHud SetMode({next}): {e.Message}");
-        }
-    }
-
-    internal static void Update()
-    {
-        PollMode();
-        Highlight.PollFile();
-        EnsureUi();
-        if (_rootGo == null) return;
-
-        var inRun = Events.InRun;
-        _rootGo.SetActive(inRun);
-        if (!inRun) return;
-
-        UpdateGlow();
-        UpdateHudPanel();
-    }
-
-    private static void UpdateGlow()
-    {
-        if (_glowRoot == null) return;
-        var active = Mode != "off" && Highlight.IsFresh() &&
-                     (!string.IsNullOrEmpty(Highlight.CardId) || !string.IsNullOrEmpty(Highlight.Button));
-        if (!active)
-        {
-            _glowRoot.SetActive(false);
-            _cachedTargetRect = null;
-            return;
-        }
-        if (UnityEngine.Time.unscaledTime >= _nextTargetScan || _cachedTargetRect == null)
-        {
-            _nextTargetScan = UnityEngine.Time.unscaledTime + 0.08f;
-            _cachedTargetRect = Highlight.TargetScreenRect();
-        }
-        if (_cachedTargetRect is not { } r)
-        {
-            _glowRoot.SetActive(false);
-            return;
-        }
-        _glowRoot.SetActive(true);
-        var pulse = 0.70f + 0.30f * UnityEngine.Mathf.Sin(UnityEngine.Time.unscaledTime * 5.2f);
-        var s = UiScale;
-
-        // Wide warm golden bloom
-        var bloomPad = 42f * s;
-        SetBottomLeftRect(_bloomRt!, r.x - bloomPad, r.y - bloomPad, r.width + bloomPad * 2f, r.height + bloomPad * 2f);
-        _bloomImg!.color = new UnityEngine.Color(1.00f, 0.74f, 0.06f, 0.70f * pulse);
-
-        // Luminous golden aura right around card edge
-        var haloPad = 24f * s;
-        SetBottomLeftRect(_haloRt!, r.x - haloPad, r.y - haloPad, r.width + haloPad * 2f, r.height + haloPad * 2f);
-        _haloImg!.color = new UnityEngine.Color(1.00f, 0.90f, 0.28f, 0.95f * (0.82f + 0.18f * pulse));
-
-        // Crisp bright luminous rim
-        var rimPad = 4f * s;
-        SetBottomLeftRect(_rimRt!, r.x - rimPad, r.y - rimPad, r.width + rimPad * 2f, r.height + rimPad * 2f);
-        _rimImg!.color = new UnityEngine.Color(1.00f, 0.98f, 0.74f, 0.96f);
-
-        // Subtle warm wash inside card
-        SetBottomLeftRect(_washRt!, r.x, r.y, r.width, r.height);
-        _washImg!.color = new UnityEngine.Color(1.00f, 0.88f, 0.22f, 0.10f * pulse);
-
-        // Crisp TMP badge pill above card
-        var hasLabel = !string.IsNullOrEmpty(Highlight.Label);
-        _badgeRt!.gameObject.SetActive(hasLabel);
-        if (hasLabel)
-        {
-            _badgeTxt!.text = "★ " + Highlight.Label;
-            var pref = _badgeTxt.GetPreferredValues(_badgeTxt.text);
-            var bw = Math.Max(pref.x + 28f * s, 140f * s);
-            var bh = Math.Max(pref.y + 12f * s, 32f * s);
-            var bx = UnityEngine.Mathf.Clamp(r.x + (r.width - bw) * 0.5f, 10f, UnityEngine.Screen.width - bw - 10f);
-            var by = r.y + r.height + 14f * s;
-            if (by + bh > UnityEngine.Screen.height - 10f) by = Math.Max(10f, r.y - bh - 14f * s);
-            SetBottomLeftRect(_badgeRt, bx, by, bw, bh);
-        }
-    }
-
-    private static void UpdateHudPanel()
-    {
-        var s = UiScale;
-        var accent = Mode switch
-        {
-            "auto" => new UnityEngine.Color(0.26f, 0.88f, 0.56f, 0.96f),
-            "advisor" => new UnityEngine.Color(1.00f, 0.84f, 0.24f, 0.98f),
-            _ => new UnityEngine.Color(0.52f, 0.55f, 0.62f, 0.85f),
-        };
-        _panelBorderImg!.color = accent;
-        _topAccentImg!.color = accent;
-
-        var dotColor = Mode switch { "auto" => "#4CE090", "advisor" => "#FCD34D", _ => "#9CA3AF" };
-        var modelTag = string.IsNullOrEmpty(Highlight.Model) ? "" : $"  <color=#C4B8A8>{Highlight.Model}</color>";
-        _titleTxt!.text = $"<color={dotColor}>●</color> <b>AlphaBazaar</b>{modelTag}";
-        _collapseTxt!.text = _collapsed ? "+" : "—";
-        _bodyGo!.SetActive(!_collapsed);
-
-        var fresh = Highlight.IsFresh();
-        var hasSell = !_collapsed && Mode != "off" && fresh && !string.IsNullOrEmpty(Highlight.SellTarget);
-        var panelW = 388f * s;
-        var panelH = _collapsed ? 42f * s : (hasSell ? 268f * s : 244f * s);
-        _panelRt!.sizeDelta = new UnityEngine.Vector2(panelW, panelH);
-
-        if (_collapsed) return;
-
-        // Mode buttons styling
-        string[] keys = { "off", "advisor", "auto" };
-        UnityEngine.Color[] activeFills =
-        {
-            new(0.35f, 0.37f, 0.43f, 0.98f),
-            new(0.62f, 0.45f, 0.08f, 0.98f),
-            new(0.11f, 0.48f, 0.31f, 0.98f),
-        };
-        UnityEngine.Color[] activeBorders =
-        {
-            new(0.75f, 0.77f, 0.84f, 1f),
-            new(1.00f, 0.86f, 0.26f, 1f),
-            new(0.34f, 0.94f, 0.64f, 1f),
-        };
-        for (var i = 0; i < 3; i++)
-        {
-            var act = Mode == keys[i];
-            _modeBg[i].color = act ? activeFills[i] : new UnityEngine.Color(0.15f, 0.15f, 0.20f, 0.94f);
-            _modeOutline[i].effectColor = act ? activeBorders[i] : new UnityEngine.Color(0.32f, 0.33f, 0.40f, 0.75f);
-            _modeTxt[i].color = act ? UnityEngine.Color.white : new UnityEngine.Color(0.76f, 0.77f, 0.82f, 0.94f);
-        }
-
-        // Phase + value
-        _phaseTxt!.text = Mode == "off"
-            ? "状态：已关闭"
-            : (!string.IsNullOrEmpty(Highlight.Phase) && fresh ? Highlight.Phase! : (Highlight.Status ?? "等待决策局面..."));
-        _valTxt!.text = (Mode != "off" && fresh && Highlight.Value is float v) ? $"估值 {v:F2}" : "";
-
-        // Top-3 rows
-        var count = (Mode == "off" || !fresh) ? 0 : Math.Min(3, Highlight.Top.Count);
-        for (var i = 0; i < 3; i++)
-        {
-            if (i < count)
-            {
-                var c = Highlight.Top[i];
-                var p = UnityEngine.Mathf.Clamp01(c.Prob);
-                _rowGo[i].SetActive(true);
-                _rowFill[i].rectTransform.anchorMax = new UnityEngine.Vector2(Math.Max(0.01f, p), 1f);
-                _rowFill[i].color = c.Chosen
-                    ? new UnityEngine.Color(0.96f, 0.76f, 0.16f, 0.42f)
-                    : new UnityEngine.Color(0.56f, 0.53f, 0.46f, 0.22f);
-                _rowStrip[i].gameObject.SetActive(c.Chosen);
-                _rowLbl[i].text = (c.Chosen ? "★ " : $"{i + 1}. ") + c.Label;
-                _rowLbl[i].color = c.Chosen
-                    ? new UnityEngine.Color(1.00f, 0.96f, 0.72f, 1f)
-                    : new UnityEngine.Color(0.86f, 0.86f, 0.89f, 0.95f);
-                _rowLbl[i].fontStyle = c.Chosen ? TMPro.FontStyles.Bold : TMPro.FontStyles.Normal;
-                _rowPct[i].text = $"{p * 100f:F0}%";
-            }
-            else if (i == 0)
-            {
-                _rowGo[i].SetActive(true);
-                _rowFill[i].rectTransform.anchorMax = new UnityEngine.Vector2(0f, 1f);
-                _rowStrip[i].gameObject.SetActive(false);
-                _rowLbl[i].text = Mode == "off" ? "已暂停 AI 推理与黄光提示"
-                    : (!string.IsNullOrEmpty(Highlight.Status) && fresh ? Highlight.Status! : "等待下一个可决策页面...");
-                _rowLbl[i].color = new UnityEngine.Color(0.75f, 0.75f, 0.80f, 0.92f);
-                _rowLbl[i].fontStyle = TMPro.FontStyles.Normal;
-                _rowPct[i].text = "";
-            }
-            else
-            {
-                _rowGo[i].SetActive(false);
-            }
-        }
-
-        _sellGo!.SetActive(hasSell);
-        if (hasSell) _sellTxt!.text = $"↳ 卖前挪最左: {Highlight.SellTarget}";
-
-        _footerTxt!.text = Mode switch
-        {
-            "auto" => "▶ 自动托管中 · 点「仅提示」随时接管",
-            "advisor" => "★ 推荐目标已亮黄光 · 手动点击即可",
-            _ => "■ 点「仅提示」开启黄光军师",
-        };
-    }
-
-    private static TMPro.TMP_FontAsset? BuildCrispFont()
-    {
-        try
-        {
-            // 1. Prefer any already-loaded TMP font asset in memory that supports Chinese (e.g. game localization)
-            TMPro.TMP_FontAsset? cjk = null;
-            foreach (var existing in UnityEngine.Resources.FindObjectsOfTypeAll<TMPro.TMP_FontAsset>())
-            {
-                if (existing != null && existing.HasCharacter('推', false, false))
-                {
-                    cjk = existing;
-                    StateDumpPlugin.Log.LogInfo($"AiHud TMP CJK font reused from memory: {existing.name}");
-                    break;
-                }
-            }
-            // 2. Otherwise load a system TrueType/TTC CJK font directly via FontEngine SDFAA (works reliably on macOS & Windows)
-            if (cjk == null)
-            {
-                var paths = new[]
-                {
-                    "/System/Library/Fonts/STHeiti Medium.ttc",
-                    "/System/Library/Fonts/Hiragino Sans GB.ttc",
-                    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-                    "/Library/Fonts/Arial Unicode.ttf",
-                    @"C:\Windows\Fonts\msyh.ttc",
-                    @"C:\Windows\Fonts\simhei.ttf",
-                };
-                foreach (var fp in paths)
-                {
-                    if (!File.Exists(fp)) continue;
-                    var fa = TMPro.TMP_FontAsset.CreateFontAsset(
-                        fp, 0, 42, 4, UnityEngine.TextCore.LowLevel.GlyphRenderMode.SDFAA, 1024, 1024);
-                    if (fa != null && fa.HasCharacter('推', false, true))
-                    {
-                        fa.isMultiAtlasTexturesEnabled = true;
-                        cjk = fa;
-                        StateDumpPlugin.Log.LogInfo($"AiHud TMP CJK SDF font loaded from file: {fp}");
-                        break;
-                    }
-                }
-            }
-            // 3. Attach CJK as fallback on the game's crisp default Latin TMP font
-            var baseFont = TMPro.TMP_Settings.defaultFontAsset
-                           ?? UnityEngine.Resources.FindObjectsOfTypeAll<TMPro.TMP_FontAsset>().FirstOrDefault(f => f != null);
-            if (baseFont != null && cjk != null && cjk != baseFont)
-            {
-                baseFont.fallbackFontAssetTable ??= new List<TMPro.TMP_FontAsset>();
-                if (!baseFont.fallbackFontAssetTable.Contains(cjk))
-                    baseFont.fallbackFontAssetTable.Insert(0, cjk);
-                StateDumpPlugin.Log.LogInfo($"AiHud TMP base font: {baseFont.name} + CJK fallback {cjk.name}");
-                return baseFont;
-            }
-            return cjk ?? baseFont;
-        }
-        catch (Exception e)
-        {
-            StateDumpPlugin.Log.LogWarning($"BuildCrispFont: {e.Message}");
-            return TMPro.TMP_Settings.defaultFontAsset;
-        }
-    }
-
-    private static UnityEngine.Sprite BuildSolidSprite()
-    {
-        var tex = new UnityEngine.Texture2D(2, 2, UnityEngine.TextureFormat.RGBA32, false) { hideFlags = UnityEngine.HideFlags.HideAndDontSave };
-        tex.SetPixels(new[] { UnityEngine.Color.white, UnityEngine.Color.white, UnityEngine.Color.white, UnityEngine.Color.white });
-        tex.Apply();
-        return UnityEngine.Sprite.Create(tex, new UnityEngine.Rect(0, 0, 2, 2), new UnityEngine.Vector2(0.5f, 0.5f), 100f);
-    }
-
-    private static UnityEngine.Sprite BuildGlowSprite(bool thinRim)
-    {
-        const int sz = 96;
-        var border = thinRim ? 10f : 32f;
-        var cornerR = thinRim ? 6f : 14f;
-        var tex = new UnityEngine.Texture2D(sz, sz, UnityEngine.TextureFormat.RGBA32, false)
-        {
-            hideFlags = UnityEngine.HideFlags.HideAndDontSave,
-            wrapMode = UnityEngine.TextureWrapMode.Clamp,
-            filterMode = UnityEngine.FilterMode.Bilinear,
-        };
-        var half = sz * 0.5f;
-        var innerHalf = half - border - cornerR;
-        var pixels = new UnityEngine.Color[sz * sz];
-        for (var y = 0; y < sz; y++)
-        {
-            for (var x = 0; x < sz; x++)
-            {
-                var dx = Math.Max(0f, Math.Abs(x + 0.5f - half) - innerHalf);
-                var dy = Math.Max(0f, Math.Abs(y + 0.5f - half) - innerHalf);
-                var d = (float)Math.Sqrt(dx * dx + dy * dy) - cornerR;
-                float a;
-                if (thinRim)
-                {
-                    a = (float)Math.Exp(-(d * d) / 6.5f);
-                }
-                else if (d >= 0f)
-                {
-                    var t = d / border;
-                    a = t >= 1f ? 0f : UnityEngine.Mathf.Clamp01((float)Math.Exp(-d * d / 24f) * 0.95f + (float)Math.Pow(1f - t, 1.9f) * 0.85f);
-                }
-                else
-                {
-                    a = (float)Math.Exp(-d * d / 36f) * 0.45f;
-                }
-                pixels[y * sz + x] = new UnityEngine.Color(1f, 1f, 1f, a);
-            }
-        }
-        tex.SetPixels(pixels);
-        tex.Apply();
-        var slice = thinRim ? 18f : 38f;
-        return UnityEngine.Sprite.Create(tex, new UnityEngine.Rect(0, 0, sz, sz), new UnityEngine.Vector2(0.5f, 0.5f),
-            100f, 0, UnityEngine.SpriteMeshType.FullRect, new UnityEngine.Vector4(slice, slice, slice, slice));
-    }
-
-    private static void EnsureUi()
-    {
-        if (_rootGo != null) return;
-        _whiteSprite = BuildSolidSprite();
-        _glowSprite = BuildGlowSprite(false);
-        _cardRimSprite = BuildGlowSprite(true);
-        _font = BuildCrispFont();
-
-        _rootGo = new UnityEngine.GameObject("BazaarAi_HudCanvas");
-        UnityEngine.Object.DontDestroyOnLoad(_rootGo);
-        var canvas = _rootGo.AddComponent<UnityEngine.Canvas>();
-        canvas.renderMode = UnityEngine.RenderMode.ScreenSpaceOverlay;
-        canvas.sortingOrder = 32000;
-        var scaler = _rootGo.AddComponent<UnityEngine.UI.CanvasScaler>();
-        scaler.uiScaleMode = UnityEngine.UI.CanvasScaler.ScaleMode.ConstantPixelSize;
-        scaler.scaleFactor = 1f;
-        _rootGo.AddComponent<UnityEngine.UI.GraphicRaycaster>();
-
-        var s = UiScale;
-
-        // --- Layer 1: Golden Card / Button Glow (non-raycast, behind HUD) ---
-        _glowRoot = new UnityEngine.GameObject("GlowRoot");
-        _glowRoot.transform.SetParent(_rootGo.transform, false);
-        var grt = _glowRoot.AddComponent<UnityEngine.RectTransform>();
-        grt.anchorMin = UnityEngine.Vector2.zero; grt.anchorMax = UnityEngine.Vector2.one;
-        grt.offsetMin = UnityEngine.Vector2.zero; grt.offsetMax = UnityEngine.Vector2.zero;
-
-        (_bloomRt, _bloomImg) = MakeSlicedImg(_glowRoot.transform, "Bloom", _glowSprite);
-        (_haloRt, _haloImg) = MakeSlicedImg(_glowRoot.transform, "Halo", _glowSprite);
-        (_rimRt, _rimImg) = MakeSlicedImg(_glowRoot.transform, "Rim", _cardRimSprite);
-        (_washRt, _washImg) = MakeSolidImg(_glowRoot.transform, "Wash", new UnityEngine.Color(1f, 0.88f, 0.22f, 0.1f));
-
-        var badgeGo = new UnityEngine.GameObject("Badge");
-        badgeGo.transform.SetParent(_glowRoot.transform, false);
-        _badgeRt = badgeGo.AddComponent<UnityEngine.RectTransform>();
-        var badgeBg = badgeGo.AddComponent<UnityEngine.UI.Image>();
-        badgeBg.sprite = _whiteSprite; badgeBg.color = new UnityEngine.Color(0.08f, 0.07f, 0.04f, 0.94f); badgeBg.raycastTarget = false;
-        var badgeOut = badgeGo.AddComponent<UnityEngine.UI.Outline>();
-        badgeOut.effectColor = new UnityEngine.Color(1.00f, 0.88f, 0.28f, 0.98f); badgeOut.effectDistance = new UnityEngine.Vector2(2f, -2f);
-        _badgeTxt = MakeTmp(badgeGo.transform, "BadgeTxt", 16f * s, TMPro.TextAlignmentOptions.Center, TMPro.FontStyles.Bold,
-            new UnityEngine.Color(1.00f, 0.96f, 0.60f, 1f));
-        Stretch(_badgeTxt.rectTransform, 8f, 2f, 8f, 2f);
-        _glowRoot.SetActive(false);
-
-        // --- Layer 2: Dark-gold Floating HUD Panel (top-left, draggable) ---
-        var panelGo = new UnityEngine.GameObject("HudPanel");
-        panelGo.transform.SetParent(_rootGo.transform, false);
-        _panelRt = panelGo.AddComponent<UnityEngine.RectTransform>();
-        _panelRt.anchorMin = new UnityEngine.Vector2(0f, 1f);
-        _panelRt.anchorMax = new UnityEngine.Vector2(0f, 1f);
-        _panelRt.pivot = new UnityEngine.Vector2(0f, 1f);
-        _panelRt.anchoredPosition = new UnityEngine.Vector2(22f * s, -82f * s);
-        _panelRt.sizeDelta = new UnityEngine.Vector2(388f * s, 244f * s);
-
-        _panelBorderImg = panelGo.AddComponent<UnityEngine.UI.Image>();
-        _panelBorderImg.sprite = _whiteSprite;
-        _panelBorderImg.color = new UnityEngine.Color(1.00f, 0.84f, 0.24f, 0.96f);
-
-        var innerGo = new UnityEngine.GameObject("Inner");
-        innerGo.transform.SetParent(panelGo.transform, false);
-        var innerImg = innerGo.AddComponent<UnityEngine.UI.Image>();
-        innerImg.sprite = _whiteSprite; innerImg.color = new UnityEngine.Color(0.07f, 0.07f, 0.11f, 0.93f);
-        Stretch(innerImg.rectTransform, 2f, 2f, 2f, 2f);
-
-        // Top gold/green accent bar
-        var topAccGo = new UnityEngine.GameObject("TopAccent");
-        topAccGo.transform.SetParent(innerGo.transform, false);
-        _topAccentImg = topAccGo.AddComponent<UnityEngine.UI.Image>();
-        _topAccentImg.sprite = _whiteSprite; _topAccentImg.raycastTarget = false;
-        PinTop(_topAccentImg.rectTransform, 0f, 0f, 3f);
-
-        // Draggable Header Bar
-        var hdrGo = new UnityEngine.GameObject("Header");
-        hdrGo.transform.SetParent(innerGo.transform, false);
-        var hdrImg = hdrGo.AddComponent<UnityEngine.UI.Image>();
-        hdrImg.sprite = _whiteSprite; hdrImg.color = new UnityEngine.Color(0.13f, 0.11f, 0.09f, 0.97f);
-        PinTop(hdrImg.rectTransform, 3f, 0f, 36f * s);
-        var drag = hdrGo.AddComponent<HudDragHandle>();
-        drag.Target = _panelRt;
-
-        _titleTxt = MakeTmp(hdrGo.transform, "Title", 16f * s, TMPro.TextAlignmentOptions.MidlineLeft, TMPro.FontStyles.Bold,
-            new UnityEngine.Color(0.99f, 0.96f, 0.88f, 1f));
-        Stretch(_titleTxt.rectTransform, 12f * s, 2f, 44f * s, 2f);
-
-        var colBtnGo = new UnityEngine.GameObject("CollapseBtn");
-        colBtnGo.transform.SetParent(hdrGo.transform, false);
-        var colImg = colBtnGo.AddComponent<UnityEngine.UI.Image>();
-        colImg.sprite = _whiteSprite; colImg.color = new UnityEngine.Color(0.22f, 0.21f, 0.26f, 0.95f);
-        var colRt = colImg.rectTransform;
-        colRt.anchorMin = new UnityEngine.Vector2(1f, 0.5f); colRt.anchorMax = new UnityEngine.Vector2(1f, 0.5f);
-        colRt.pivot = new UnityEngine.Vector2(1f, 0.5f);
-        colRt.sizeDelta = new UnityEngine.Vector2(26f * s, 24f * s);
-        colRt.anchoredPosition = new UnityEngine.Vector2(-8f * s, 0f);
-        var colBtn = colBtnGo.AddComponent<UnityEngine.UI.Button>();
-        colBtn.onClick.AddListener(() => _collapsed = !_collapsed);
-        _collapseTxt = MakeTmp(colBtnGo.transform, "CollapseTxt", 15f * s, TMPro.TextAlignmentOptions.Center, TMPro.FontStyles.Bold, UnityEngine.Color.white);
-        Stretch(_collapseTxt.rectTransform, 0, 0, 0, 0);
-
-        // Body Container
-        _bodyGo = new UnityEngine.GameObject("Body");
-        _bodyGo.transform.SetParent(innerGo.transform, false);
-        var bodyRt = _bodyGo.AddComponent<UnityEngine.RectTransform>();
-        bodyRt.anchorMin = new UnityEngine.Vector2(0f, 0f); bodyRt.anchorMax = new UnityEngine.Vector2(1f, 1f);
-        bodyRt.offsetMin = new UnityEngine.Vector2(12f * s, 8f * s);
-        bodyRt.offsetMax = new UnityEngine.Vector2(-12f * s, -(44f * s));
-
-        // 3 Mode Toggle Buttons: 关闭 | 仅提示 | 自动打
-        string[] labels = { "关闭", "仅提示", "自动打" };
-        string[] modes = { "off", "advisor", "auto" };
-        for (var i = 0; i < 3; i++)
-        {
-            var idx = i;
-            var btnGo = new UnityEngine.GameObject($"ModeBtn_{modes[i]}");
-            btnGo.transform.SetParent(_bodyGo.transform, false);
-            var img = btnGo.AddComponent<UnityEngine.UI.Image>();
-            img.sprite = _whiteSprite;
-            var rt = img.rectTransform;
-            rt.anchorMin = new UnityEngine.Vector2(i / 3f, 1f);
-            rt.anchorMax = new UnityEngine.Vector2((i + 1) / 3f, 1f);
-            rt.pivot = new UnityEngine.Vector2(0.5f, 1f);
-            rt.offsetMin = new UnityEngine.Vector2(i == 0 ? 0f : 4f * s, -(30f * s));
-            rt.offsetMax = new UnityEngine.Vector2(i == 2 ? 0f : -4f * s, 0f);
-            var ol = btnGo.AddComponent<UnityEngine.UI.Outline>();
-            ol.effectDistance = new UnityEngine.Vector2(1.5f, -1.5f);
-            var btn = btnGo.AddComponent<UnityEngine.UI.Button>();
-            btn.onClick.AddListener(() => SetMode(modes[idx]));
-            var txt = MakeTmp(btnGo.transform, "Lbl", 14.5f * s, TMPro.TextAlignmentOptions.Center, TMPro.FontStyles.Bold, UnityEngine.Color.white);
-            txt.text = labels[i];
-            Stretch(txt.rectTransform, 2, 0, 2, 0);
-            _modeBg[i] = img; _modeOutline[i] = ol; _modeTxt[i] = txt;
-        }
-
-        // Phase & Value Row
-        var phaseRow = new UnityEngine.GameObject("PhaseRow");
-        phaseRow.transform.SetParent(_bodyGo.transform, false);
-        var prt = phaseRow.AddComponent<UnityEngine.RectTransform>();
-        PinTop(prt, 38f * s, 0f, 22f * s);
-        _phaseTxt = MakeTmp(phaseRow.transform, "Phase", 13.5f * s, TMPro.TextAlignmentOptions.MidlineLeft, TMPro.FontStyles.Normal,
-            new UnityEngine.Color(0.82f, 0.80f, 0.74f, 1f));
-        Stretch(_phaseTxt.rectTransform, 0, 0, 96f * s, 0);
-        _valTxt = MakeTmp(phaseRow.transform, "Val", 13.5f * s, TMPro.TextAlignmentOptions.MidlineRight, TMPro.FontStyles.Bold,
-            new UnityEngine.Color(1.00f, 0.88f, 0.42f, 1f));
-        Stretch(_valTxt.rectTransform, 180f * s, 0, 0, 0);
-
-        // Top-3 Candidate Probability Bars
-        for (var i = 0; i < 3; i++)
-        {
-            var rgo = new UnityEngine.GameObject($"Row_{i}");
-            rgo.transform.SetParent(_bodyGo.transform, false);
-            var bg = rgo.AddComponent<UnityEngine.UI.Image>();
-            bg.sprite = _whiteSprite; bg.color = new UnityEngine.Color(0.15f, 0.15f, 0.21f, 0.94f); bg.raycastTarget = false;
-            PinTop(bg.rectTransform, (66f + i * 32f) * s, 0f, 27f * s);
-
-            var fillGo = new UnityEngine.GameObject("Fill");
-            fillGo.transform.SetParent(rgo.transform, false);
-            var fill = fillGo.AddComponent<UnityEngine.UI.Image>();
-            fill.sprite = _whiteSprite; fill.raycastTarget = false;
-            fill.rectTransform.anchorMin = UnityEngine.Vector2.zero; fill.rectTransform.anchorMax = new UnityEngine.Vector2(0.5f, 1f);
-            fill.rectTransform.offsetMin = UnityEngine.Vector2.zero; fill.rectTransform.offsetMax = UnityEngine.Vector2.zero;
-
-            var stripGo = new UnityEngine.GameObject("Strip");
-            stripGo.transform.SetParent(rgo.transform, false);
-            var strip = stripGo.AddComponent<UnityEngine.UI.Image>();
-            strip.sprite = _whiteSprite; strip.color = new UnityEngine.Color(1.00f, 0.88f, 0.28f, 1f); strip.raycastTarget = false;
-            strip.rectTransform.anchorMin = new UnityEngine.Vector2(0f, 0f); strip.rectTransform.anchorMax = new UnityEngine.Vector2(0f, 1f);
-            strip.rectTransform.pivot = new UnityEngine.Vector2(0f, 0.5f);
-            strip.rectTransform.sizeDelta = new UnityEngine.Vector2(3.5f * s, 0f);
-            strip.rectTransform.anchoredPosition = UnityEngine.Vector2.zero;
-
-            var lbl = MakeTmp(rgo.transform, "Lbl", 14f * s, TMPro.TextAlignmentOptions.MidlineLeft, TMPro.FontStyles.Normal, UnityEngine.Color.white);
-            lbl.overflowMode = TMPro.TextOverflowModes.Ellipsis;
-            lbl.enableWordWrapping = false;
-            Stretch(lbl.rectTransform, 10f * s, 1f, 54f * s, 1f);
-
-            var pct = MakeTmp(rgo.transform, "Pct", 13.5f * s, TMPro.TextAlignmentOptions.MidlineRight, TMPro.FontStyles.Bold,
-                new UnityEngine.Color(1.00f, 0.88f, 0.42f, 1f));
-            Stretch(pct.rectTransform, 240f * s, 1f, 8f * s, 1f);
-
-            _rowGo[i] = rgo; _rowFill[i] = fill; _rowStrip[i] = strip; _rowLbl[i] = lbl; _rowPct[i] = pct;
-        }
-
-        // Optional Sell-Target Hint Row
-        _sellGo = new UnityEngine.GameObject("SellTargetRow");
-        _sellGo.transform.SetParent(_bodyGo.transform, false);
-        var srt = _sellGo.AddComponent<UnityEngine.RectTransform>();
-        PinTop(srt, 164f * s, 0f, 22f * s);
-        _sellTxt = MakeTmp(_sellGo.transform, "SellTxt", 13f * s, TMPro.TextAlignmentOptions.MidlineLeft, TMPro.FontStyles.Bold,
-            new UnityEngine.Color(1.00f, 0.90f, 0.48f, 1f));
-        Stretch(_sellTxt.rectTransform, 2f, 0, 2f, 0);
-        _sellGo.SetActive(false);
-
-        // Footer Bar (anchored to bottom)
-        var fgo = new UnityEngine.GameObject("Footer");
-        fgo.transform.SetParent(_bodyGo.transform, false);
-        var frt = fgo.AddComponent<UnityEngine.RectTransform>();
-        frt.anchorMin = new UnityEngine.Vector2(0f, 0f); frt.anchorMax = new UnityEngine.Vector2(1f, 0f);
-        frt.pivot = new UnityEngine.Vector2(0.5f, 0f);
-        frt.sizeDelta = new UnityEngine.Vector2(0f, 22f * s);
-        frt.anchoredPosition = UnityEngine.Vector2.zero;
-        _footerTxt = MakeTmp(fgo.transform, "FooterTxt", 13f * s, TMPro.TextAlignmentOptions.MidlineLeft, TMPro.FontStyles.Normal,
-            new UnityEngine.Color(0.82f, 0.80f, 0.74f, 0.95f));
-        Stretch(_footerTxt.rectTransform, 0, 0, 0, 0);
-    }
-
-    private static (UnityEngine.RectTransform rt, UnityEngine.UI.Image img) MakeSlicedImg(UnityEngine.Transform parent, string name, UnityEngine.Sprite sprite)
-    {
-        var go = new UnityEngine.GameObject(name);
-        go.transform.SetParent(parent, false);
-        var img = go.AddComponent<UnityEngine.UI.Image>();
-        img.sprite = sprite; img.type = UnityEngine.UI.Image.Type.Sliced; img.raycastTarget = false;
-        return (img.rectTransform, img);
-    }
-
-    private static (UnityEngine.RectTransform rt, UnityEngine.UI.Image img) MakeSolidImg(UnityEngine.Transform parent, string name, UnityEngine.Color col)
-    {
-        var go = new UnityEngine.GameObject(name);
-        go.transform.SetParent(parent, false);
-        var img = go.AddComponent<UnityEngine.UI.Image>();
-        img.sprite = _whiteSprite; img.color = col; img.raycastTarget = false;
-        return (img.rectTransform, img);
-    }
-
-    private static TMPro.TextMeshProUGUI MakeTmp(UnityEngine.Transform parent, string name, float size,
-        TMPro.TextAlignmentOptions align, TMPro.FontStyles style, UnityEngine.Color color)
-    {
-        var go = new UnityEngine.GameObject(name);
-        go.transform.SetParent(parent, false);
-        var t = go.AddComponent<TMPro.TextMeshProUGUI>();
-        if (_font != null) t.font = _font;
-        t.fontSize = size;
-        t.alignment = align;
-        t.fontStyle = style;
-        t.color = color;
-        t.raycastTarget = false;
-        return t;
-    }
-
-    private static void SetBottomLeftRect(UnityEngine.RectTransform rt, float x, float y, float w, float h)
-    {
-        rt.anchorMin = UnityEngine.Vector2.zero; rt.anchorMax = UnityEngine.Vector2.zero;
-        rt.pivot = UnityEngine.Vector2.zero;
-        rt.anchoredPosition = new UnityEngine.Vector2(x, y);
-        rt.sizeDelta = new UnityEngine.Vector2(Math.Max(1f, w), Math.Max(1f, h));
-    }
-
-    private static void Stretch(UnityEngine.RectTransform rt, float left, float bottom, float right, float top)
-    {
-        rt.anchorMin = UnityEngine.Vector2.zero; rt.anchorMax = UnityEngine.Vector2.one;
-        rt.offsetMin = new UnityEngine.Vector2(left, bottom);
-        rt.offsetMax = new UnityEngine.Vector2(-right, -top);
-    }
-
-    private static void PinTop(UnityEngine.RectTransform rt, float topOffset, float sidePad, float height)
-    {
-        rt.anchorMin = new UnityEngine.Vector2(0f, 1f); rt.anchorMax = new UnityEngine.Vector2(1f, 1f);
-        rt.pivot = new UnityEngine.Vector2(0.5f, 1f);
-        rt.offsetMin = new UnityEngine.Vector2(sidePad, -(topOffset + height));
-        rt.offsetMax = new UnityEngine.Vector2(-sidePad, -topOffset);
     }
 }
 

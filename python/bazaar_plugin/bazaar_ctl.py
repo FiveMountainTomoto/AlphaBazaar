@@ -32,12 +32,14 @@ class Bridge:
 
     # --- reading -------------------------------------------------------------------------
     def state(self) -> dict:
-        for attempt in range(5):
+        for attempt in range(10):
             try:
                 with open(os.path.join(self.dir, "state.json"), encoding="utf-8") as f:
                     return json.load(f)
-            except (FileNotFoundError, json.JSONDecodeError):
-                if attempt == 4:
+            except (FileNotFoundError, PermissionError, json.JSONDecodeError, OSError):
+                # Windows: the plugin replaces state.json atomically (File.Replace), so a reader can hit
+                # a transient "Permission denied" while the replacement is in flight. Retry, don't crash.
+                if attempt == 9:
                     raise
                 time.sleep(0.1)
 

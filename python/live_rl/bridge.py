@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -20,7 +21,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RESEARCH = os.path.normpath(os.path.join(HERE, "..", ".."))
 CACHE = os.path.abspath(os.environ["LIVE_RL_CACHE"]) if os.environ.get("LIVE_RL_CACHE") else os.path.join(RESEARCH, ".cache", "live_rl")
 DLL = os.path.abspath(os.environ["LIVE_RL_DLL"]) if os.environ.get("LIVE_RL_DLL") else os.path.join(CACHE, "bin", "BazaarSandbox.dll")
-DOTNET = os.path.expanduser("~/.dotnet/dotnet")
+def _dotnet():
+    """LIVE_RL_DOTNET, else ~/.dotnet/dotnet (macOS install), else the dotnet on PATH (Windows/Linux)."""
+    explicit = os.environ.get("LIVE_RL_DOTNET")
+    if explicit:
+        return explicit
+    home = os.path.join(os.path.expanduser("~"), ".dotnet", "dotnet" + (".exe" if os.name == "nt" else ""))
+    if os.path.exists(home):
+        return home
+    return shutil.which("dotnet") or os.path.expanduser("~/.dotnet/dotnet")
+
+
+DOTNET = _dotnet()
 DATA = {
     "--db": os.path.join(CACHE, "data", "GameData.db"),
     "--ghosts": os.path.join(CACHE, "data", "ghost_pool.jsonl"),
@@ -71,7 +83,9 @@ def placement_args(db=None):
     text_emb = os.path.join(PLACER_DIR, "card_text_emb.pt")
     if os.path.exists(text_emb):
         cmd += ["--text-emb", text_emb]
-    return ["--placement-provider", provider or "model", "--placement-model", " ".join(shlex.quote(x) for x in cmd)]
+    # ModelPlacement runs the command through the platform's shell: cmd.exe on Windows, /bin/sh elsewhere.
+    command = subprocess.list2cmdline(cmd) if os.name == "nt" else " ".join(shlex.quote(x) for x in cmd)
+    return ["--placement-provider", provider or "model", "--placement-model", command]
 
 
 def sandbox_args(command, extra=(), db=None):
